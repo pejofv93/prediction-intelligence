@@ -323,3 +323,35 @@ def test_nba_entra_la_de_esta_noche_y_no_la_de_anoche(monkeypatch):
     assert "🏀 NBA · 01:30 (madrugada)" in m and m.count("(madrugada)") == 1
     assert "🏀 Zorrovia Norte–Quimeria Valle" in m                    # la Euroliga de hoy, sin ⭐
     assert ts.group_icon_label({"group": "basket", "div": "NBA"}) == "🏀 NBA"
+
+
+# ── Píldora de jugador (pp-v1, activada 29-nov) ─────────────────────────────────
+
+def test_pildora_jugador_sale_en_partido_de_liga():
+    p = _preview()
+    p["player_pill"] = {"player": "Lamine Yamal", "team": "Barcelona", "stat": "shots", "line": 1.5, "p": 0.72}
+    txt = ts.match_block(p)
+    assert "⭐ Lamine Yamal (Barcelona) más de <b>1,5</b> remates · <b>72 %</b>" in txt
+
+
+def test_pildora_jugador_marca():
+    p = _preview()
+    p["player_pill"] = {"player": "Lewandowski", "team": "Barcelona", "stat": "goals", "line": 0.5, "p": 0.68}
+    assert "⭐ Lewandowski (Barcelona) <b>marca</b> · <b>68 %</b>" in ts.match_block(p)
+
+
+def test_pildora_jugador_no_sale_en_copa_ni_baloncesto_ni_europa():
+    pill = {"player": "X", "team": "Y", "stat": "shots", "line": 1.5, "p": 0.70}
+    copa = {**_preview(), "group": "cups", "player_pill": pill}
+    mujer = {**_preview(div="WLF"), "group": "women", "player_pill": pill}
+    uefa = {**_preview(div="CL"), "group": "uefa", "player_pill": pill}
+    basket = {**_basket(), "player_pill": pill}
+    for p in (copa, mujer, uefa, basket):
+        assert "Lamine" not in ts.match_block(p) and "X (Y)" not in ts.match_block(p)
+
+
+def test_pildora_jugador_escapa_html():
+    p = _preview()
+    p["player_pill"] = {"player": "Clar & Sons", "team": "Club <A>", "stat": "sot", "line": 0.5, "p": 0.65}
+    txt = ts.match_block(p)
+    assert "Clar &amp; Sons" in txt and "Club &lt;A&gt;" in txt

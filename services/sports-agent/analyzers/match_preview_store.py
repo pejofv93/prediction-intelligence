@@ -111,10 +111,110 @@ _FIXTURE_FIELDS = ("match_id", "div", "league", "date", "kickoff_utc", "home_tea
                    "src_home", "src_away", "hl_match_id", "fd_match_id", "kickoff_source", "kickoff_csv_utc")
 
 
-def preview_content(fixture: dict, pred: dict, labels_source: Optional[str]) -> dict:
+def preview_content(fixture: dict, pred: dict, labels_source: Optional[str],
+                    player_pill: Optional[dict] = None) -> dict:
     """Lo que se guarda (sin marcas de tiempo): partido + ficha + de dónde salen las etiquetas."""
-    return {**{k: fixture.get(k) for k in _FIXTURE_FIELDS if fixture.get(k) is not None},
-            "odds": fixture.get("odds"), **pred, "labels_source": labels_source}
+    out = {**{k: fixture.get(k) for k in _FIXTURE_FIELDS if fixture.get(k) is not None},
+           "odds": fixture.get("odds"), **pred, "labels_source": labels_source}
+    if player_pill is not None:
+        out["player_pill"] = player_pill
+    return out
+
+
+# ── Jugadores (pp-v1): píldora de jugador por partido ──────────────────────────
+
+_PP_PILL_MIN, _PP_PILL_MAX = 0.60, 0.90
+
+
+def _pp_team_to_hl(games: list[dict], fx: list[dict]) -> dict:
+    """(div, nombre football-data) → hl team_id usando los partidos de hl_match_players y map_team."""
+    from collectors.match_fixtures import map_team
+    teams_by_div: dict = defaultdict(dict)
+    for g in games:
+        for side in ("home", "away"):
+            teams_by_div[g["div"]][g[side]["team_id"]] = g[side]["team"]
+    out = {}
+    for div, teams in teams_by_div.items():
+        fd = {x for f in fx if f.get("div") == div for x in (f["home_team"], f["away_team"])}
+        rev: dict = defaultdict(set)
+        for tid, name in teams.items():
+            got, ok = map_team(name, fd)
+            if ok:
+                rev[got].add(tid)
+        out.update({(div, k): next(iter(v)) for k, v in rev.items() if len(v) == 1})
+    return out
+
+
+def _pp_load(fx: list[dict], now: datetime):
+    """Carga hl_match_players, construye History y mapeo (div, equipo)→hl_id.
+    Devuelve (hist, names, hl_of, labels) o (None, None, None, None) si no hay datos o sin ⭐."""
+    from analyzers import player_preview as pp
+    from analyzers.match_preview import LABEL_EDGE
+
+    labels_doc = _get_doc(METRICS, pp.METRICS_DOC)
+    if not labels_doc:
+        return None, None, None, None
+    pp_labels = {mk: lab for mk, lab in (labels_doc.get("labels") or {}).items()}
+    if not any(v == LABEL_EDGE for v in pp_labels.values()):
+        return None, None, None, None
+
+    from shared.firestore_client import iter_all
+    docs = [d.to_dict() or {} for d in iter_all("hl_match_players")]
+    if not docs:
+        return None, None, None, None
+
+    games = pp.games_from_docs(docs)
+    today = now.date().isoformat()
+    hist, names = pp.History(), {}
+    for g in games:
+        if g["date"] >= today:
+            continue
+        hist.update(g)
+        for side in ("home", "away"):
+            for p in g[side]["players"]:
+                names[p["pid"]] = p["name"]
+
+    hl_of = _pp_team_to_hl(games, fx)
+    return hist, names, hl_of, pp_labels
+
+
+def _pp_pill(hist, names: dict, hl_of: dict, pp_labels: dict,
+             fixture: dict, season: str) -> Optional[dict]:
+    """Mejor píldora de jugador para un partido (como mucho 1). None si no hay con ⭐ y ≥60 %."""
+    from analyzers import player_preview as pp
+    from analyzers.match_preview import LABEL_EDGE
+
+    div = fixture["div"]
+    hid = hl_of.get((div, fixture["home_team"]))
+    aid = hl_of.get((div, fixture["away_team"]))
+    if hid is None or aid is None:
+        return None
+
+    best = None
+    for tid, opp_id, team_name, side in (
+        (hid, aid, fixture["home_team"], "home"),
+        (aid, hid, fixture["away_team"], "away"),
+    ):
+        for pid in hist.candidates(tid):
+            pred = hist.predict(div, season, side, tid, opp_id, pid)
+            if pred is None or pred.get("low_sample"):
+                continue
+            for mk, (s, lines) in pp.MARKETS.items():
+                if pp_labels.get(mk) != LABEL_EDGE:
+                    continue
+                sp = pred["stats"].get(s)
+                if sp is None:
+                    continue
+                probs = {ln: pp.poisson_over(sp["lam"], ln) for ln in lines}
+                ok = [(ln, pr) for ln, pr in probs.items()
+                      if _PP_PILL_MIN <= pr <= _PP_PILL_MAX and (ln != 0.5 or s == "goals")]
+                if not ok:
+                    continue
+                ln, pr = max(ok)
+                if best is None or pr > best["p"]:
+                    best = {"player": names.get(pid, "?"), "team": team_name,
+                            "stat": s, "line": ln, "p": round(pr, 3)}
+    return best
 
 
 def content_hash(content: dict) -> str:
@@ -328,6 +428,13 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
     if existing is None:
         existing = _get_many(PREVIEWS, [m["match_id"] for m in fx])
 
+    # Jugadores (pp-v1): carga hl_match_players una vez si el backtest existe.
+    pp_hist = pp_names = pp_hl_of = pp_labels = None
+    try:
+        pp_hist, pp_names, pp_hl_of, pp_labels = _pp_load(fx, now)
+    except Exception:
+        logger.warning("match_previews: jugadores no disponibles", exc_info=True)
+
     to_write: dict[str, dict] = {}
     counts: dict[str, int] = defaultdict(int)
     for f in fx:
@@ -343,7 +450,13 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
             continue
         pred = mp.predict_match(hist, f["div"], season, f["date"], f["home_team"], f["away_team"],
                                 labels=labels, odds=f.get("odds"))
-        content = preview_content(f, pred, labels_source)
+        player_pill = None
+        if pp_hist is not None:
+            try:
+                player_pill = _pp_pill(pp_hist, pp_names, pp_hl_of, pp_labels, f, season)
+            except Exception:
+                pass
+        content = preview_content(f, pred, labels_source, player_pill=player_pill)
         action = decide(content, existing.get(mid), now)
         counts[action] += 1
         hl = sorted(f"{s}:{side}" for s, b in pred["stats"].items() if b.get("available")

@@ -117,6 +117,9 @@ PILL_MIN, PILL_MAX, PILL_MAX_N = 0.60, 0.90, 5
 PILL_NOUN = {"corners": "córners", "cards": "tarjetas", "fouls": "faltas", "shots": "remates",
              "sot": "remates a puerta", "goals": "goles",
              "pts": "puntos", "reb": "rebotes", "ast": "asistencias", "fg3m": "triples"}
+# Jugadores (pp-v1): nombres de estadística en la píldora.
+PP_NOUN = {"shots": "remates", "sot": "remates a puerta", "off": "remates fuera",
+           "goals": "goles", "assists": "asistencias"}
 
 
 def is_basket(p: dict) -> bool:
@@ -187,6 +190,19 @@ def pill_html(x: dict) -> str:
     return f"⭐ {body} · <b>{_pct(x['p'])}</b>"
 
 
+def player_pill_html(x: dict) -> str:
+    """Píldora de jugador (pp-v1): «⭐ Nombre (Equipo) más de X remates · 72 %»."""
+    ln = _line(x["line"])
+    s = x["stat"]
+    if s == "goals" and x["line"] == 0.5:
+        body = f"{esc(x['player'])} ({esc(x['team'])}) <b>marca</b>"
+    elif s == "assists" and x["line"] == 0.5:
+        body = f"{esc(x['player'])} ({esc(x['team'])}) da 1+ asistencia"
+    else:
+        body = f"{esc(x['player'])} ({esc(x['team'])}) más de <b>{ln}</b> {PP_NOUN.get(s, s)}"
+    return f"⭐ {body} · <b>{_pct(x['p'])}</b>"
+
+
 def group_icon_label(p: dict) -> str:
     if p.get("group") == "cups":
         return f"🏆 {p.get('cup') or 'Copa'}"
@@ -209,6 +225,11 @@ def match_block(p: dict, pills: list[dict] | None = None) -> str:
     late = " (madrugada)" if is_nba(p) and ko.date().isoformat() > str(p.get("date") or "")[:10] else ""
     out = [SEP, f"{group_icon_label(p)} · {ko:%H:%M}{late}", f"<b>{esc(home)} – {esc(away)}</b>"]
     out += [pill_html(x) for x in pills]
+    # Píldora de jugador (pp-v1): solo fútbol masculino de las 8 ligas.
+    if not is_basket(p) and p.get("group") not in ("cups", "women", "uefa"):
+        pp_pill = p.get("player_pill")
+        if pp_pill:
+            out.append(player_pill_html(pp_pill))
     return "\n".join(out)
 
 
