@@ -112,18 +112,22 @@ _FIXTURE_FIELDS = ("match_id", "div", "league", "date", "kickoff_utc", "home_tea
 
 
 def preview_content(fixture: dict, pred: dict, labels_source: Optional[str],
-                    player_pill: Optional[dict] = None) -> dict:
+                    player_pill: Optional[dict] = None,
+                    pp_players: Optional[dict] = None) -> dict:
     """Lo que se guarda (sin marcas de tiempo): partido + ficha + de dónde salen las etiquetas."""
     out = {**{k: fixture.get(k) for k in _FIXTURE_FIELDS if fixture.get(k) is not None},
            "odds": fixture.get("odds"), **pred, "labels_source": labels_source}
     if player_pill is not None:
         out["player_pill"] = player_pill
+    if pp_players is not None:
+        out["pp_players"] = pp_players
     return out
 
 
-# ── Jugadores (pp-v1): píldora de jugador por partido ──────────────────────────
+# ── Jugadores (pp-v1): píldora de jugador por partido y sección web ───────────
 
 _PP_PILL_MIN, _PP_PILL_MAX = 0.60, 0.90
+_PP_MAX_PLAYERS = 5     # jugadores por equipo en la sección web
 
 
 def _pp_team_to_hl(games: list[dict], fx: list[dict]) -> dict:
@@ -215,6 +219,49 @@ def _pp_pill(hist, names: dict, hl_of: dict, pp_labels: dict,
                     best = {"player": names.get(pid, "?"), "team": team_name,
                             "stat": s, "line": ln, "p": round(pr, 3)}
     return best
+
+
+def _pp_players_data(hist, names: dict, hl_of: dict, pp_labels: dict,
+                     fixture: dict, season: str) -> Optional[dict]:
+    """Hasta _PP_MAX_PLAYERS jugadores por equipo con sus stats para la sección web.
+    Incluye jugadores con muestra insuficiente (low_sample=True); el frontend los muestra sin ⭐."""
+    from analyzers import player_preview as pp
+    from analyzers.match_preview import LABEL_EDGE
+
+    div = fixture["div"]
+    hid = hl_of.get((div, fixture["home_team"]))
+    aid = hl_of.get((div, fixture["away_team"]))
+    if hid is None or aid is None:
+        return None
+
+    result: dict = {}
+    for tid, opp_id, side in ((hid, aid, "home"), (aid, hid, "away")):
+        players = []
+        for pid in list(hist.candidates(tid))[:_PP_MAX_PLAYERS]:
+            pred = hist.predict(div, season, side, tid, opp_id, pid)
+            if pred is None:
+                continue
+            stats: dict = {}
+            for mk, (s, lines) in pp.MARKETS.items():
+                sp = pred["stats"].get(s)
+                if sp is None:
+                    continue
+                lam = sp["lam"]
+                probs = {ln: pp.poisson_over(lam, ln) for ln in lines}
+                ml = pp.main_line(probs)
+                if ml is None:
+                    continue
+                stats[mk] = {"lam": round(lam, 2), "line": ml,
+                              "p": round(probs[ml], 3),
+                              "edge": pp_labels.get(mk) == LABEL_EDGE}
+            if stats:
+                players.append({"name": names.get(pid, "?"),
+                                 "last_date": pred.get("last_date"),
+                                 "low_sample": bool(pred.get("low_sample")),
+                                 "stats": stats})
+        result[side] = players
+
+    return result if (result.get("home") or result.get("away")) else None
 
 
 def content_hash(content: dict) -> str:
@@ -451,12 +498,15 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
         pred = mp.predict_match(hist, f["div"], season, f["date"], f["home_team"], f["away_team"],
                                 labels=labels, odds=f.get("odds"))
         player_pill = None
+        pp_players_data = None
         if pp_hist is not None:
             try:
                 player_pill = _pp_pill(pp_hist, pp_names, pp_hl_of, pp_labels, f, season)
+                pp_players_data = _pp_players_data(pp_hist, pp_names, pp_hl_of, pp_labels, f, season)
             except Exception:
                 pass
-        content = preview_content(f, pred, labels_source, player_pill=player_pill)
+        content = preview_content(f, pred, labels_source, player_pill=player_pill,
+                                  pp_players=pp_players_data)
         action = decide(content, existing.get(mid), now)
         counts[action] += 1
         hl = sorted(f"{s}:{side}" for s, b in pred["stats"].items() if b.get("available")
@@ -654,6 +704,14 @@ WEB_DAYS = 7
 WEB_PAST = FREEZE_BEFORE            # un partido sigue en la web hasta 2 h después de empezar
 
 
+def _pp_web_players(p: dict) -> dict:
+    """pp_players del doc de Firestore → incluir en web_match si existe."""
+    pp = p.get("pp_players")
+    if not pp:
+        return {}
+    return {"pp_players": pp}
+
+
 def web_match(p: dict) -> dict:
     stats = {}
     basket = p.get("group") == "basket"
@@ -702,6 +760,8 @@ def web_match(p: dict) -> dict:
         "sample": {side: {"n_cur": t.get("n_cur"), "insufficient": bool(t.get("insufficient"))}
                    for side, t in teams.items()},
         "computed_at": p.get("computed_at"), "stats": stats,
+        # Jugadores (pp-v1): solo fútbol masculino en la web privada (términos Highlightly).
+        **(_pp_web_players(p) if not basket and p.get("group") not in ("cups", "women", "uefa") else {}),
     }
 
 

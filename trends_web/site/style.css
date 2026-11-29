@@ -198,3 +198,26 @@ details.more > summary { font-weight: 600; padding: 6px 0; min-height: 32px; }
   .mcard .exp { font-size: 22px; }
   .mrow { gap: 6px; }
 }
+
+/* ── Jugadores (pp-v1) ──────────────────────────────────────────────────────── */
+.pp-section { margin-top: 20px; }
+.pp-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.pp-head h2 { margin: 0; }
+.pp-teams { display: flex; gap: 16px; flex-wrap: wrap; }
+.pp-team { flex: 1 1 280px; min-width: 0; }
+.pp-team-name { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
+.pp-scroll { overflow-x: auto; }
+.pp-table { border-collapse: collapse; width: 100%; font-size: 13px; white-space: nowrap; }
+.pp-table th { background: var(--panel); padding: 4px 8px; text-align: right; font-weight: 600; border-bottom: 1px solid var(--line); }
+.pp-table th:first-child, .pp-table th:nth-child(2) { text-align: left; }
+.pp-table td { padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.pp-table tr:last-child td { border-bottom: none; }
+.pp-table tr.pp-low { opacity: 0.6; }
+.pp-name { font-weight: 500; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.pp-date-col, .pp-date { text-align: left; }
+.pp-stat-col, .pp-stat { text-align: right; }
+.pp-edge { color: var(--accent); font-weight: 600; }
+@media (max-width: 600px) {
+  .pp-teams { flex-direction: column; }
+  .pp-team { flex-basis: 100%; }
+}

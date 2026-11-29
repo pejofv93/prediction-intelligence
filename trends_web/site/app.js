@@ -187,6 +187,9 @@ function closeTeam() { $("team").hidden = true; }
 // ── Vista "Partidos": fichas de partido ─────────────────────────────────────
 const STAT_NAMES = { corners: "Córners", cards: "Tarjetas", fouls: "Faltas", shots: "Remates",
                      sot: "Remates a puerta", goals: "Goles" };
+// Jugadores (pp-v1): mercados en orden de columna de la tabla.
+const PP_MARKETS = ["shots_player", "sot_player", "off_player", "goals_player", "assists_player"];
+const PP_MK_SHORT = { shots_player: "Rem", sot_player: "Puerta", off_player: "Fuera", goals_player: "Goles", assists_player: "Asist" };
 // Baloncesto (bp-v1, match_previews_basket): sus propias estadísticas, en este orden.
 const BASKET_STAT_NAMES = { pts: "Puntos", reb: "Rebotes", ast: "Asistencias", fg3m: "Triples" };
 const isBasket = (m) => m.group === "basket";
@@ -416,6 +419,51 @@ function teamSide(name, n, color, badge) {
     el("div", { class: "duel-sub", text: `${n ?? "—"} partidos esta temporada` }));
 }
 
+// ── Sección "Jugadores" (pp-v1): tabla por equipo con hasta 5 jugadores ──────
+function ppPlayerTable(teamName, players) {
+  if (!players || !players.length) return null;
+  // Columnas activas: mercados que al menos un jugador tiene dato
+  const activeMks = PP_MARKETS.filter((mk) => players.some((pl) => pl.stats && pl.stats[mk]));
+  if (!activeMks.length) return null;
+  // ¿Tiene ventaja medida? — edge es igual para todos los jugadores en el mismo partido
+  const edge = (mk) => players.some((pl) => pl.stats && pl.stats[mk] && pl.stats[mk].edge);
+  return el("div", { class: "pp-team" },
+    el("h3", { class: "pp-team-name", text: teamName }),
+    el("div", { class: "pp-scroll" },
+      el("table", { class: "pp-table" },
+        el("thead", {},
+          el("tr", {},
+            el("th", { text: "Jugador" }),
+            el("th", { class: "pp-date-col", text: "Últ." }),
+            ...activeMks.map((mk) => el("th", { class: "pp-stat-col" },
+              edge(mk) ? "⭐ " : null, PP_MK_SHORT[mk])))),
+        el("tbody", {},
+          ...players.map((pl) => el("tr", { class: pl.low_sample ? "pp-low" : "" },
+            el("td", { class: "pp-name", text: pl.name }),
+            el("td", { class: "pp-date muted", text: pl.last_date ? pl.last_date.slice(5) : "—" }),
+            ...activeMks.map((mk) => {
+              const s = pl.stats && pl.stats[mk];
+              if (!s) return el("td", { class: "muted", text: "—" });
+              const lineStr = `+${num(s.line)}`;
+              return el("td", { class: `pp-stat${s.edge && !pl.low_sample ? " pp-edge" : ""}`,
+                                title: `λ ${s.lam}` },
+                `${lineStr} · ${pct(s.p)}`);
+            }))))));
+}
+
+function playerSection(m) {
+  const pp = m.pp_players;
+  if (!pp || (!pp.home?.length && !pp.away?.length)) return null;
+  const home = ppPlayerTable(m.home, pp.home);
+  const away = ppPlayerTable(m.away, pp.away);
+  if (!home && !away) return null;
+  return el("section", { class: "pp-section", "aria-label": "Jugadores" },
+    el("div", { class: "pp-head" },
+      el("h2", { text: "Jugadores" }),
+      el("span", { class: "muted", text: "⭐ = ventaja medida en backtest · % de más de la línea · λ y línea al pasar el cursor" })),
+    el("div", { class: "pp-teams" }, ...[home, away].filter(Boolean)));
+}
+
 function renderMatch() {
   const sec = $("match");
   const m = PREV && PREV.matches.find((x) => x.id === state.match);
@@ -461,6 +509,7 @@ function renderMatch() {
             : "Ningún mercado con ventaja medida entre el 60 % y el 90 % en este partido." })),
     el("p", { class: "hint", text: "Número esperado de cada equipo, su línea y el % de que haya MÁS. En el centro, el total del partido." }),
     ...Object.keys(statNames(m)).map((k) => marketCard(m, k, [c1, c2])),
+    playerSection(m),
     el("p", { class: "hint", text: `Datos hasta ${m.data_cutoff || "—"}. Solo estadísticas del modelo. Sin cuotas ni recomendaciones.` }),
   ].filter(Boolean));
   sec.hidden = false;
