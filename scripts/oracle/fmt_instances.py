@@ -30,6 +30,13 @@ def _shape(d):
 def _sc(d):
     return d.get("shape-config") or d.get("shapeConfig") or {}
 
+# Debug temporal: mostrar claves disponibles en el primer elemento
+if shown:
+    _safe_keys = {k: v for k, v in shown[0].items() if "id" not in k.lower() and "ip" not in k.lower()}
+    print(f"[debug first item keys]: {list(_safe_keys.keys())}")
+    print(f"[debug display-name value]: {repr(shown[0].get('display-name'))}")
+    print(f"[debug displayName value]: {repr(shown[0].get('displayName'))}")
+
 print(f"{'Nombre':<26} {'Shape':<32} {'OCPU':>5} {'GB RAM':>7}  Estado")
 print("-" * 80)
 for i in shown:
