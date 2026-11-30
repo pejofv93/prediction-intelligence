@@ -1,0 +1,104 @@
+name: audit-market-sentinel
+# Solo lectura: busca recursos de market-sentinel en prediction-intelligence.
+# Cloud Run, Cloud Scheduler, Artifact Registry, Cloud Tasks.
+# No borra, no modifica nada.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Auditar recursos market-sentinel
+        env:
+          PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          REGION: europe-west1
+          AR_REPO: europe-west1-docker.pkg.dev
+        run: |
+          set +e
+          P="$PROJECT"
+          R="$REGION"
+          REPO="$AR_REPO/$P/cloud-run-source-deploy"
+          SEP="────────────────────────────────────────────────────────────────"
+
+          echo "Proyecto: $P  |  Región: $R"
+          echo "$SEP"
+
+          # 1. Cloud Run — servicios
+          echo ""
+          echo "1. CLOUD RUN — SERVICIOS"
+          echo "$SEP"
+          gcloud run services list --project="$P" --region="$R" \
+            --format="table(metadata.name,status.conditions[0].status,status.url)" \
+            --filter="metadata.name~market" 2>&1 || echo "  (error listando servicios)"
+          echo ""
+          echo "  [todos los servicios para contexto]"
+          gcloud run services list --project="$P" --region="$R" \
+            --format="value(metadata.name)" 2>&1 | sed 's/^/    /'
+
+          # 2. Cloud Run — revisiones con nombre market-sentinel
+          echo ""
+          echo "2. CLOUD RUN — REVISIONES market-sentinel-*"
+          echo "$SEP"
+          gcloud run revisions list --project="$P" --region="$R" \
+            --filter="metadata.name~market-sentinel" \
+            --format="table(metadata.name,status.conditions[0].status,spec.containerConcurrency)" 2>&1 || echo "  (error listando revisiones)"
+
+          # 3. Cloud Scheduler
+          echo ""
+          echo "3. CLOUD SCHEDULER — JOBS"
+          echo "$SEP"
+          gcloud scheduler jobs list --project="$P" --location="$R" \
+            --format="table(name,schedule,state,lastAttemptTime)" 2>&1 | grep -i "market\|sentinel" || echo "  (ninguno con market o sentinel)"
+          echo ""
+          echo "  [todos los jobs para contexto]"
+          gcloud scheduler jobs list --project="$P" --location="$R" \
+            --format="value(name,state)" 2>&1 | sed 's/^/    /'
+
+          # 4. Artifact Registry — imágenes market-sentinel
+          echo ""
+          echo "4. ARTIFACT REGISTRY — IMÁGENES market-sentinel"
+          echo "$SEP"
+          gcloud artifacts docker images list "$REPO/market-sentinel" \
+            --project="$P" \
+            --format="table(package,version,createTime,updateTime)" \
+            --include-tags 2>&1 || echo "  (repositorio market-sentinel no encontrado o vacío)"
+
+          # 5. Artifact Registry — tags keep- de market-sentinel
+          echo ""
+          echo "5. ARTIFACT REGISTRY — TAGS keep- market-sentinel"
+          echo "$SEP"
+          gcloud artifacts docker tags list "$REPO/market-sentinel" \
+            --project="$P" \
+            --format="table(tag,version)" 2>&1 || echo "  (sin tags o repositorio no existe)"
+
+          # 6. Cloud Tasks (por si hubiera colas)
+          echo ""
+          echo "6. CLOUD TASKS — COLAS"
+          echo "$SEP"
+          gcloud tasks queues list --project="$P" --location="$R" \
+            --format="value(name)" 2>&1 | grep -i "market\|sentinel" || echo "  (ninguna con market o sentinel)"
+
+          # 7. Cloud Run Jobs (batch jobs)
+          echo ""
+          echo "7. CLOUD RUN JOBS (batch)"
+          echo "$SEP"
+          gcloud run jobs list --project="$P" --region="$R" \
+            --filter="metadata.name~market" \
+            --format="table(metadata.name,status.conditions[0].status)" 2>&1 || echo "  (ninguno con market)"
+
+          echo ""
+          echo "$SEP"
+          echo "FIN DE AUDITORÍA"
