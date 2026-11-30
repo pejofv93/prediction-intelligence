@@ -1,0 +1,98 @@
+name: oracle-list-instances
+# Solo lectura: lista las instancias de Oracle Cloud con shape, OCPUs, memoria y estado.
+# No crea, modifica ni borra nada.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OCI_REGION: uk-london-1
+  OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: "True"
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: OCI CLI
+        run: pip install --quiet "oci-cli==3.95.1"
+
+      - name: Config temporal
+        env:
+          OCI_USER_OCID:    ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT:  ${{ secrets.OCI_FINGERPRINT }}
+          OCI_API_KEY:      ${{ secrets.OCI_API_KEY }}
+        run: |
+          set -eu
+          umask 077
+          D="$RUNNER_TEMP/oci"
+          mkdir -p "$D"
+          printf '%s\n' "$OCI_API_KEY" > "$D/key.pem"
+          cat > "$D/config" <<EOF
+          [DEFAULT]
+          user=$OCI_USER_OCID
+          fingerprint=$OCI_FINGERPRINT
+          tenancy=$OCI_TENANCY_OCID
+          region=$OCI_REGION
+          key_file=$D/key.pem
+          EOF
+          sed -i 's/^ *//' "$D/config"
+          echo "OCI_CLI_CONFIG_FILE=$D/config" >> "$GITHUB_ENV"
+          echo "Config lista."
+
+      - name: Listar instancias
+        env:
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          COMPARTMENT:      ${{ secrets.OCI_COMPARTMENT_OCID }}
+        run: |
+          set +e
+          # Listar instancias del compartimento
+          out=$(oci compute instance list \
+            --compartment-id "$COMPARTMENT" \
+            --all \
+            --output json 2>/tmp/oci_err)
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "Error listando instancias: $(cat /tmp/oci_err)"
+            exit 1
+          fi
+
+          # Formatear salida en Python para no imprimir OCIDs ni IPs
+          python3 - <<'PYEOF'
+          import json, os, sys
+          data = json.loads(open("/dev/stdin").read() if False else sys.argv[1] if len(sys.argv) > 1 else "")
+          PYEOF
+
+          # Usar python3 con la salida capturada
+          echo "$out" | python3 - <<'PYEOF'
+          import json, sys
+
+          raw = sys.stdin.read().strip()
+          if not raw:
+              print("Sin datos.")
+              sys.exit(0)
+          instances = json.loads(raw).get("data", [])
+          if not instances:
+              print("No hay instancias en este compartimento.")
+              sys.exit(0)
+
+          ACTIVE = ("RUNNING", "STOPPED", "STARTING", "STOPPING")
+          shown = [i for i in instances if i.get("lifecycle-state") not in ("TERMINATED","TERMINATING")]
+
+          print(f"{'Nombre':<24} {'Shape':<28} {'OCPU':>5} {'GB RAM':>7} {'Estado':<12}")
+          print("─" * 82)
+          for i in shown:
+              name  = i.get("display-name", "?")[:23]
+              shape = i.get("shape", "?")[:27]
+              sc    = i.get("shape-config") or {}
+              ocpu  = sc.get("ocpus", "?")
+              mem   = sc.get("memory-in-gbs", "?")
+              state = i.get("lifecycle-state", "?")
+              tags  = {**i.get("freeform-tags", {}), **{k: str(v) for k, v in i.get("defined-tags", {}).items()}}
+              print(f"  {name:<22} {shape:<28} {str(ocpu):>5} {str(mem):>7}   {state:<12}")
+          print(f"\nTotal (no terminadas): {len(shown)}")
+          PYEOF
+
+      - name: Borrar config
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/oci"
