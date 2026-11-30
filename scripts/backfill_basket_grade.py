@@ -16,6 +16,11 @@ import asyncio, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from datetime import datetime, timezone, timedelta
+import os as _os, sys as _sys
+_sports_agent_path = _os.path.join(_os.path.dirname(__file__), "..", "services", "sports-agent")
+if _sports_agent_path not in _sys.path:
+    _sys.path.insert(0, _sports_agent_path)
+
 from shared.firestore_client import iter_all, col
 
 NOW     = datetime.now(timezone.utc)
@@ -52,7 +57,7 @@ def _deduce_league(match_id: str) -> str:
 
 async def _grade_one(pred_id: str, pred: dict) -> dict | None:
     """Intenta resolver y devuelve {result, correct} o None si sin resultado."""
-    from services.sports_agent.collectors.basketball_collector import get_basketball_result_by_teams  # noqa
+    from collectors.basketball_collector import get_basketball_result_by_teams  # noqa
     home = pred.get("home_team", "")
     away = pred.get("away_team", "")
     md = _ts(pred.get("match_date"))
