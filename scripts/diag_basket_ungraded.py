@@ -82,10 +82,12 @@ def main():
         gd = _ts(p.get("game_date") or p.get("match_date") or p.get("event_date"))
         if gd is None:
             no_date.append(p)
-        elif gd < NOW:
-            past.append(p)
         else:
-            future.append(p)
+            gd_aware = gd if gd.tzinfo else gd.replace(tzinfo=timezone.utc)
+            if gd_aware < NOW:
+                past.append(p)
+            else:
+                future.append(p)
 
     print(f"\n── Por estado del partido ──")
     print(f"  Partido ya jugado (game_date < ahora) : {len(past)}")
