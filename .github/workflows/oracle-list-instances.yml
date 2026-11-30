@@ -47,33 +47,32 @@ jobs:
           TENANCY:     ${{ secrets.OCI_TENANCY_OCID }}
         run: |
           set +e
-          # Intento 1: compartimento + subtree
-          oci compute instance list \
-            --compartment-id "$COMPARTMENT" \
-            --compartment-id-in-subtree true \
-            --all \
-            --output json > /tmp/oci_out.json 2>/tmp/oci_err.txt
+          _run_list() {
+            local cid="$1"
+            oci compute instance list \
+              --compartment-id "$cid" \
+              --all \
+              --output json > /tmp/oci_out.json 2>/tmp/oci_err.txt
+          }
+          # Intento 1: compartimento configurado
+          _run_list "$COMPARTMENT"
           rc=$?
           if [ $rc -ne 0 ]; then
-            echo "OCI CLI salió con código $rc:"
-            cat /tmp/oci_err.txt
-            exit $rc
+            echo "OCI error (compartimento): $(cat /tmp/oci_err.txt)"
+            # Intento 2: tenancy raíz
+            echo "Reintentando con tenancy raíz..."
+            _run_list "$TENANCY"
+            rc=$?
+            if [ $rc -ne 0 ]; then
+              echo "OCI error (tenancy): $(cat /tmp/oci_err.txt)"
+              exit $rc
+            fi
           fi
-          # Si el compartimento devuelve vacío, intentar con el tenancy (compartimento raíz)
+          # Si devuelve vacío, probar con tenancy
           size=$(wc -c < /tmp/oci_out.json)
           if [ "$size" -lt 20 ]; then
             echo "Compartimento vacío, probando tenancy raíz..."
-            oci compute instance list \
-              --compartment-id "$TENANCY" \
-              --compartment-id-in-subtree true \
-              --all \
-              --output json > /tmp/oci_out.json 2>/tmp/oci_err.txt
-            rc=$?
-            if [ $rc -ne 0 ]; then
-              echo "OCI CLI (tenancy) salió con código $rc:"
-              cat /tmp/oci_err.txt
-              exit $rc
-            fi
+            _run_list "$TENANCY"
           fi
           python3 scripts/oracle/fmt_instances.py
 
