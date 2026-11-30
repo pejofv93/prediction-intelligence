@@ -82,14 +82,15 @@ def main() -> None:
     rows: list[dict] = []
     ungraded = 0
     for d in iter_all("alerts_sent", where=("sport", "==", "basketball")):
-        ts = _ts(d.get("created_at") or d.get("sent_at") or d.get("timestamp"))
+        p = d.to_dict() if hasattr(d, "to_dict") else d
+        ts = _ts(p.get("created_at") or p.get("sent_at") or p.get("timestamp"))
         if ts is None or ts < BASKET_SINCE:
             continue
-        result = d.get("result")
+        result = p.get("result")
         if result not in ("win", "loss"):
             ungraded += 1
             continue
-        rows.append(d)
+        rows.append(p)
 
     print(f"\nTotal enviadas basket (desde 22-oct): {len(rows) + ungraded}")
     print(f"  Graduadas (win/loss) : {len(rows)}")
