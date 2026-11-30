@@ -44,10 +44,13 @@ jobs:
       - name: Listar instancias
         env:
           COMPARTMENT: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          TENANCY:     ${{ secrets.OCI_TENANCY_OCID }}
         run: |
           set +e
+          # Intento 1: compartimento + subtree
           oci compute instance list \
             --compartment-id "$COMPARTMENT" \
+            --compartment-id-in-subtree true \
             --all \
             --output json > /tmp/oci_out.json 2>/tmp/oci_err.txt
           rc=$?
@@ -56,8 +59,21 @@ jobs:
             cat /tmp/oci_err.txt
             exit $rc
           fi
-          if [ -s /tmp/oci_err.txt ]; then
-            echo "Avisos OCI: $(cat /tmp/oci_err.txt)"
+          # Si el compartimento devuelve vacío, intentar con el tenancy (compartimento raíz)
+          size=$(wc -c < /tmp/oci_out.json)
+          if [ "$size" -lt 20 ]; then
+            echo "Compartimento vacío, probando tenancy raíz..."
+            oci compute instance list \
+              --compartment-id "$TENANCY" \
+              --compartment-id-in-subtree true \
+              --all \
+              --output json > /tmp/oci_out.json 2>/tmp/oci_err.txt
+            rc=$?
+            if [ $rc -ne 0 ]; then
+              echo "OCI CLI (tenancy) salió con código $rc:"
+              cat /tmp/oci_err.txt
+              exit $rc
+            fi
           fi
           python3 scripts/oracle/fmt_instances.py
 
