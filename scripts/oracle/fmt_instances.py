@@ -2,7 +2,18 @@
 import json, sys
 
 with open("/tmp/oci_out.json") as f:
-    instances = json.load(f).get("data", [])
+    raw = f.read().strip()
+
+if not raw:
+    print("OCI devolvió respuesta vacía. Revisar credenciales / compartimento.")
+    sys.exit(1)
+
+try:
+    instances = json.loads(raw).get("data", [])
+except json.JSONDecodeError:
+    print("OCI devolvió respuesta no-JSON:")
+    print(raw[:500])
+    sys.exit(1)
 
 shown = [i for i in instances if i.get("lifecycle-state") not in ("TERMINATED", "TERMINATING")]
 if not shown:

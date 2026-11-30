@@ -45,10 +45,20 @@ jobs:
         env:
           COMPARTMENT: ${{ secrets.OCI_COMPARTMENT_OCID }}
         run: |
+          set +e
           oci compute instance list \
             --compartment-id "$COMPARTMENT" \
             --all \
-            --output json > /tmp/oci_out.json
+            --output json > /tmp/oci_out.json 2>/tmp/oci_err.txt
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "OCI CLI salió con código $rc:"
+            cat /tmp/oci_err.txt
+            exit $rc
+          fi
+          if [ -s /tmp/oci_err.txt ]; then
+            echo "Avisos OCI: $(cat /tmp/oci_err.txt)"
+          fi
           python3 scripts/oracle/fmt_instances.py
 
       - name: Borrar config
