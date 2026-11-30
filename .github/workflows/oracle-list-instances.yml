@@ -1,5 +1,5 @@
 name: oracle-list-instances
-# Solo lectura: lista las instancias de Oracle Cloud con shape, OCPUs, memoria y estado.
+# Solo lectura: lista instancias y discos de arranque de Oracle Cloud.
 # No crea, modifica ni borra nada.
 on:
   workflow_dispatch:
@@ -41,39 +41,29 @@ jobs:
           sed -i 's/^\s*//' "$D/config"
           echo "OCI_CLI_CONFIG_FILE=$D/config" >> "$GITHUB_ENV"
 
-      - name: Listar instancias
+      - name: Listar instancias y discos
         env:
           COMPARTMENT: ${{ secrets.OCI_COMPARTMENT_OCID }}
           TENANCY:     ${{ secrets.OCI_TENANCY_OCID }}
         run: |
           set +e
-          _run_list() {
-            local cid="$1"
-            oci compute instance list \
-              --compartment-id "$cid" \
-              --all \
-              --output json > /tmp/oci_out.json 2>/tmp/oci_err.txt
+          _oci_list() {
+            local resource="$1" cid="$2" out="$3"
+            oci $resource list --compartment-id "$cid" --all --output json > "$out" 2>/tmp/oci_err.txt
+            return $?
           }
-          # Intento 1: compartimento configurado
-          _run_list "$COMPARTMENT"
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            echo "OCI error (compartimento): $(cat /tmp/oci_err.txt)"
-            # Intento 2: tenancy raíz
-            echo "Reintentando con tenancy raíz..."
-            _run_list "$TENANCY"
-            rc=$?
-            if [ $rc -ne 0 ]; then
-              echo "OCI error (tenancy): $(cat /tmp/oci_err.txt)"
-              exit $rc
+          _try_both() {
+            local resource="$1" out="$2"
+            _oci_list "$resource" "$COMPARTMENT" "$out"
+            local rc=$?
+            if [ $rc -ne 0 ] || [ "$(wc -c < "$out")" -lt 20 ]; then
+              _oci_list "$resource" "$TENANCY" "$out"
             fi
-          fi
-          # Si devuelve vacío, probar con tenancy
-          size=$(wc -c < /tmp/oci_out.json)
-          if [ "$size" -lt 20 ]; then
-            echo "Compartimento vacío, probando tenancy raíz..."
-            _run_list "$TENANCY"
-          fi
+          }
+
+          _try_both "compute instance" /tmp/oci_instances.json
+          _try_both "bv boot-volume"   /tmp/oci_volumes.json
+
           python3 scripts/oracle/fmt_instances.py
 
       - name: Borrar config
