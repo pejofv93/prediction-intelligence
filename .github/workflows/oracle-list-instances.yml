@@ -41,66 +41,41 @@ jobs:
           sed -i 's/^\s*//' "$D/config"
           echo "OCI_CLI_CONFIG_FILE=$D/config" >> "$GITHUB_ENV"
 
-      - name: Listar instancias y discos
+      - name: Listar instancias
         env:
           COMPARTMENT: ${{ secrets.OCI_COMPARTMENT_OCID }}
           TENANCY:     ${{ secrets.OCI_TENANCY_OCID }}
         run: |
           set +e
-          _oci_list() {
-            local resource="$1" cid="$2" out="$3"
-            oci $resource list --compartment-id "$cid" --all --output json > "$out" 2>/tmp/oci_err.txt
-            return $?
-          }
-          _try_both() {
-            local resource="$1" out="$2"
-            _oci_list "$resource" "$COMPARTMENT" "$out"
-            local rc=$?
-            if [ $rc -ne 0 ] || [ "$(wc -c < "$out")" -lt 20 ]; then
-              _oci_list "$resource" "$TENANCY" "$out"
-            fi
-          }
-
-          _try_both "compute instance"   /tmp/oci_instances.json
-
-          # Extraer ADs únicos de las instancias para listar boot volumes por AD
-          ADS=$(python3 -c "
-import json, sys
-try:
-    data = json.load(open('/tmp/oci_instances.json')).get('data', [])
-    ads = list({i.get('availability-domain','') for i in data if i.get('availability-domain')})
-    print(' '.join(ads))
-except: pass
-" 2>/dev/null)
-
-          echo "ADs encontrados: $ADS"
-
-          # Listar boot volumes por AD
-          > /tmp/oci_volumes.json
-          if [ -n "$ADS" ]; then
-            echo '{"data":[' > /tmp/oci_volumes.json
-            first=1
-            for ad in $ADS; do
-              out=$(oci bv boot-volume list \
-                --compartment-id "$TENANCY" \
-                --availability-domain "$ad" \
-                --all --output json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get('data',[])))" 2>/dev/null || echo "[]")
-              items=$(echo "$out" | python3 -c "import json,sys; items=json.load(sys.stdin); print(','.join(json.dumps(i) for i in items))" 2>/dev/null)
-              if [ -n "$items" ]; then
-                [ $first -eq 0 ] && echo "," >> /tmp/oci_volumes.json
-                echo "$items" >> /tmp/oci_volumes.json
-                first=0
-              fi
-            done
-            echo ']}' >> /tmp/oci_volumes.json
+          oci compute instance list --compartment-id "$COMPARTMENT" --all --output json > /tmp/oci_instances.json 2>/dev/null
+          if [ "$(wc -c < /tmp/oci_instances.json)" -lt 20 ]; then
+            oci compute instance list --compartment-id "$TENANCY" --all --output json > /tmp/oci_instances.json 2>/dev/null
           fi
 
-          # Listar boot-volume-attachments
-          _try_both "compute boot-volume-attachment" /tmp/oci_attachments.json || true
+      - name: Listar discos de arranque por AD
+        env:
+          TENANCY: ${{ secrets.OCI_TENANCY_OCID }}
+        run: |
+          set +e
+          ADS=$(python3 scripts/oracle/extract_ads.py 2>/dev/null)
+          echo "ADs encontrados: $ADS"
+          echo '{"data":[]}' > /tmp/oci_volumes.json
+          echo '{"data":[]}' > /tmp/oci_attachments.json
+          for ad in $ADS; do
+            oci bv boot-volume list \
+              --compartment-id "$TENANCY" \
+              --availability-domain "$ad" \
+              --all --output json >> /tmp/oci_volumes_raw.json 2>/dev/null || true
+            oci compute boot-volume-attachment list \
+              --compartment-id "$TENANCY" \
+              --availability-domain "$ad" \
+              --all --output json >> /tmp/oci_attach_raw.json 2>/dev/null || true
+          done
+          python3 scripts/oracle/merge_json.py /tmp/oci_volumes_raw.json  /tmp/oci_volumes.json
+          python3 scripts/oracle/merge_json.py /tmp/oci_attach_raw.json   /tmp/oci_attachments.json
 
-          python3 scripts/oracle/fmt_instances.py
-
-          python3 scripts/oracle/fmt_instances.py
+      - name: Mostrar resultados
+        run: python3 scripts/oracle/fmt_instances.py
 
       - name: Borrar config
         if: always()
