@@ -61,8 +61,12 @@ jobs:
             fi
           }
 
-          _try_both "compute instance" /tmp/oci_instances.json
-          _try_both "bv boot-volume"   /tmp/oci_volumes.json
+          _try_both "compute instance"   /tmp/oci_instances.json
+          # boot-volume requiere --availability-domain en algunas versiones OCI CLI;
+          # intentamos sin él primero y luego buscamos el AD de las instancias
+          _try_both "bv boot-volume"     /tmp/oci_volumes.json
+          # También listar boot-volume-attachments para saber qué discos están adjuntos
+          _try_both "compute boot-volume-attachment" /tmp/oci_attachments.json || true
 
           python3 scripts/oracle/fmt_instances.py
 
