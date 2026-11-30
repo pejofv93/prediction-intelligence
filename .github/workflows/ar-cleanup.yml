@@ -37,7 +37,7 @@ on:
         default: ""
       activas:
         description: "Revisiones con tráfico esperadas (separadas por espacios), o auto en verificar/etiquetar"
-        default: "dashboard-00457-gdm market-sentinel-00005-9t2 polymarket-agent-00561-klf sports-agent-00637-6df telegram-bot-00487-2qm"
+        default: "dashboard-00457-gdm polymarket-agent-00561-klf sports-agent-00637-6df telegram-bot-00487-2qm"
       etapas:
         description: "modo=simular: antigüedades en días, separadas por espacios"
         default: "60 30 14"
@@ -45,7 +45,7 @@ on:
         description: "Revisión canary a proteger"
         default: "polymarket-agent-00370-biq"
       revision:
-        description: "modo=etiquetar: revisión cuya imagen se etiqueta keep-, o auto (todas las activas salvo market-sentinel)"
+        description: "modo=etiquetar: revisión cuya imagen se etiqueta keep-, o auto (todas las activas)"
         default: ""
       desde:
         description: "activas=auto: marca las revisiones creadas desde esta fecha ISO (p. ej. 2026-11-09T00:00:00Z)"
