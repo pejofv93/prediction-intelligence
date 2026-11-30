@@ -72,34 +72,52 @@ def cross_bball_vs_sent():
     print(f"sports_bball desde 22-oct : {len(bball)}")
     print(f"sports_sent  basket 22-oct: {len(sent)}")
 
-    # Construir índice de sent: (day, normalised_selection) → doc
-    def _norm(s: str) -> str:
-        import re
-        return re.sub(r"[\s\-_]+", " ", str(s or "").lower().strip())
+    import re as _re
 
+    def _norm(s: str) -> str:
+        return _re.sub(r"[\s\-_]+", " ", str(s or "").lower().strip())
+
+    # Índice de sent: (day, normalised_token) → list[doc]
+    # Indexamos TODOS los tokens de cada campo relevante para catch fuzzy
     sent_index: dict[tuple[str, str], list[dict]] = {}
     for s in sent:
         day = _day(s.get("match_date") or s.get("sent_at"))
-        # Indexar por (day, home_team), (day, away_team) y (day, selection/team_to_back)
         for field in ("home_team", "away_team", "selection", "team_to_back"):
             val = _norm(s.get(field) or "")
             if val:
                 sent_index.setdefault((day, val), []).append(s)
+                # También indexar primer token (p.ej. "over" de "over 176.5")
+                first = val.split()[0] if val.split() else ""
+                if first and first != val:
+                    sent_index.setdefault((day, first), []).append(s)
 
-    # Para cada sports_bball buscar si hay un sports_sent con mismo día + side
-    orphan = []
-    matched = []
-    for b in bball:
-        day = _day(b.get("match_date") or b.get("sent_at"))
-        side = _norm(b.get("side") or b.get("selection") or "")
-        # También probar con el selection raw
+    # También construir índice de sent por (day, home_team_first_word, away_team_first_word)
+    # para match por equipos parciales
+    sent_by_day: dict[str, list[dict]] = {}
+    for s in sent:
+        day = _day(s.get("match_date") or s.get("sent_at"))
+        sent_by_day.setdefault(day, []).append(s)
+
+    def _has_match(b: dict) -> bool:
+        day  = _day(b.get("match_date") or b.get("sent_at"))
+        side = _norm(b.get("side") or "")
         sel  = _norm(b.get("selection") or "")
-        found = (sent_index.get((day, side)) or
-                 sent_index.get((day, sel)) or [])
-        if found:
-            matched.append(b)
-        else:
-            orphan.append(b)
+        # 1. Match exacto en índice
+        if sent_index.get((day, side)) or sent_index.get((day, sel)):
+            return True
+        # 2. Match parcial: ¿algún sent del mismo día tiene side como substring?
+        candidates = sent_by_day.get(day, [])
+        for s in candidates:
+            for field in ("home_team", "away_team", "selection", "team_to_back"):
+                sv = _norm(s.get(field) or "")
+                if side and (side in sv or sv in side):
+                    return True
+                if sel and (sel in sv or sv.startswith(sel.split()[0]) if sel.split() else False):
+                    return True
+        return False
+
+    orphan = [b for b in bball if not _has_match(b)]
+    matched = [b for b in bball if _has_match(b)]
 
     print(f"\nCon sports_sent correspondiente (mismo día+lado): {len(matched)}")
     print(f"Sin sports_sent correspondiente (posible hueco ROI): {len(orphan)}")
@@ -172,20 +190,45 @@ def ungraded_sent_detail():
         api_ok = False
 
     if api_ok:
-        for p in sorted(ungraded, key=lambda x: x.get("match_date") or ""):
-            hm  = p.get("home_team") or ""
-            aw  = p.get("away_team") or ""
-            md  = str(p.get("match_date") or "")[:10]
-            sel = p.get("selection") or p.get("team_to_back") or ""
-            mk  = p.get("market_type") or "h2h"
-            try:
-                res = get_basketball_result_by_teams(hm, aw, md)
-                if res:
-                    print(f"  {md}  {hm[:20]} vs {aw[:20]}  → {res}")
-                else:
-                    print(f"  {md}  {hm[:20]} vs {aw[:20]}  → sin resultado en API")
-            except Exception as e:
-                print(f"  {md}  {hm[:20]} vs {aw[:20]}  → error: {e}")
+        import asyncio
+        NOW = datetime.now(timezone.utc)
+
+        async def _check_all(records):
+            results = []
+            for p in records:
+                hm  = p.get("home_team") or ""
+                aw  = p.get("away_team") or ""
+                md  = str(p.get("match_date") or "")[:10]
+                lg  = p.get("league") or p.get("sport") or "NBA"
+                sp  = str(p.get("sport") or "").lower()
+                # Excluir registros que no son basket (Galatasaray/Aston Villa es fútbol)
+                if sp and sp not in ("basketball", "nba", "euroleague", "eurocup", "acb", ""):
+                    results.append((md, hm, aw, "SKIP: sport=" + sp, None))
+                    continue
+                gd = _ts(md)
+                if gd and gd.replace(tzinfo=timezone.utc) > NOW:
+                    results.append((md, hm, aw, "futuro", None))
+                    continue
+                try:
+                    res = await get_basketball_result_by_teams(lg, hm, aw, md)
+                    results.append((md, hm, aw, res or "sin resultado en API", p))
+                except Exception as e:
+                    results.append((md, hm, aw, f"error: {e}", None))
+            return results
+
+        checks = asyncio.run(_check_all(sorted(ungraded, key=lambda x: x.get("match_date") or "")))
+        gradable = []
+        for md, hm, aw, verdict, doc in checks:
+            flag = "✓ GRADABLE" if verdict in ("HOME_WIN", "AWAY_WIN") else ""
+            print(f"  {md}  {hm[:20]} vs {aw[:20]}  → {verdict}  {flag}")
+            if flag:
+                gradable.append((md, hm, aw, verdict, doc))
+
+        if gradable:
+            print(f"\n  Registros gradables ahora: {len(gradable)}")
+            print("  (Esperando OK para escribir result en Firestore)")
+        else:
+            print(f"\n  Sin registros gradables en este momento (juegos futuros o sin resultado API).")
 
     print(f"\n{SEP}")
 
