@@ -24,14 +24,19 @@ BASKET_SINCE = datetime(2026, 10, 22, 0, 0, 0, tzinfo=timezone.utc)
 def _ts(val):
     if val is None:
         return None
+    result: datetime | None = None
     if isinstance(val, datetime):
-        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
-    if isinstance(val, str):
+        result = val
+    elif isinstance(val, str):
         try:
-            return datetime.fromisoformat(val.replace("Z", "+00:00"))
+            result = datetime.fromisoformat(val.replace("Z", "+00:00"))
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    if result is not None and result.tzinfo is None:
+        result = result.replace(tzinfo=timezone.utc)
+    return result
 
 
 # ─────────────────────────────────────────────────────────────
