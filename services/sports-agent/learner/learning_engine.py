@@ -1246,8 +1246,9 @@ async def run_daily_learning() -> None:
                 "correct": correct,
                 "error_type": error_type,
                 "model_epoch": _epoch,
-                # Solo para el filtro de contadores de abajo; no se escribe en Firestore.
+                # Solo para filtros de contadores de abajo; no se escriben en Firestore.
                 "basketball": _is_basketball(prediction),
+                "shadow": bool(prediction.get("shadow")),
             })
 
             # Sincronizar shadow_trade — crea el doc si no existe, luego lo resuelve.
@@ -1446,7 +1447,10 @@ async def run_daily_learning() -> None:
             )
 
     # --- 6. Actualizar accuracy_log de la semana — TOTALES ciegos a la época ---
-    week_predictions = ledger_resolved
+    # Solo señales enviadas al usuario: las marcadas shadow=True (1X2 en sombra desde
+    # 23-nov-2026) salen del acierto del informe pero siguen en ledger_resolved para
+    # los contadores de por vida del modelo (pesos, accuracy_by_league, etc.).
+    week_predictions = [p for p in ledger_resolved if not p.get("shadow")]
     week_accuracy = calculate_accuracy(
         [{"correct": p.get("correct")} for p in week_predictions]
     )

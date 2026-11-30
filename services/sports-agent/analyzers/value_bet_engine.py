@@ -2089,11 +2089,11 @@ async def _send_telegram_alert(prediction: dict) -> bool:
             logger.info("_send_telegram_alert: en sombra (1X2 de fútbol o tenis odds-only) — registrada sin enviar")
         else:
             logger.info("_send_telegram_alert: deduplicada por el bot (sent=False)")
-        return bool(sent)
+        return bool(sent), body.get("reason") == "shadow"
 
     except Exception:
         logger.error("_send_telegram_alert: error al enviar alerta — continuando", exc_info=True)
-        return False
+        return False, False
 
 
 # Palabras clave de equipos top-6 por liga para el filtro de underdog extremo.
@@ -3311,12 +3311,17 @@ async def generate_signal(enriched_match: dict) -> list[dict]:
             logger.error("generate_signal(%s): error guardando prediction", match_id, exc_info=True)
 
         if prediction["ev"] > SPORTS_ALERT_EDGE:
-            actually_sent = await _send_telegram_alert(_build_alert_payload(prediction, enriched_match))
+            actually_sent, is_shadow = await _send_telegram_alert(_build_alert_payload(prediction, enriched_match))
             if actually_sent:
                 try:
                     col("predictions").document(match_id).update({"alerted": True})
                 except Exception:
                     logger.error("generate_signal(%s): error marcando alerted=True", match_id, exc_info=True)
+            elif is_shadow:
+                try:
+                    col("predictions").document(match_id).update({"shadow": True})
+                except Exception:
+                    logger.error("generate_signal(%s): error marcando shadow=True", match_id, exc_info=True)
 
         results.append(prediction)
 
@@ -3401,10 +3406,15 @@ async def generate_signal(enriched_match: dict) -> list[dict]:
                         if sel_ev_t > SPORTS_ALERT_EDGE:
                             totals_payload = {**totals_pred, "match_date": str(totals_pred.get("match_date", "")[:16] if totals_pred.get("match_date") else "?"),
                                               "prediction_id": f"{match_id}_totals", "base_match_id": match_id}
-                            actually_sent = await _send_telegram_alert(totals_payload)
+                            actually_sent, is_shadow_t = await _send_telegram_alert(totals_payload)
                             if actually_sent:
                                 try:
                                     col("predictions").document(f"{match_id}_totals").update({"alerted": True})
+                                except Exception:
+                                    pass
+                            elif is_shadow_t:
+                                try:
+                                    col("predictions").document(f"{match_id}_totals").update({"shadow": True})
                                 except Exception:
                                     pass
 

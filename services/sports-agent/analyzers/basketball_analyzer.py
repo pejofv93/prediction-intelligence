@@ -546,7 +546,7 @@ async def _save_and_alert(pred: dict, doc_id: str, enriched: dict, batch=None,
     sent = False
     if not pred.get("shadow") and pred.get("ev", pred["edge"]) > SPORTS_ALERT_EDGE:
         try:
-            sent = await _send_telegram_alert(_build_alert_payload(pred, enriched))
+            sent, _ = await _send_telegram_alert(_build_alert_payload(pred, enriched))
         except Exception:
             logger.error("basketball_analyzer: error enviando alerta %s", doc_id, exc_info=True)
     if locked and not sent:
