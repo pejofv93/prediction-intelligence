@@ -19,7 +19,7 @@ const DIV_NAMES = { SP1: "LaLiga", SP2: "Segunda", I1: "Serie A", E0: "Premier",
                     CL: "Champions League", EL: "Europa League", ECL: "Conference League" };
 
 const state = { view: "teams", div: null, split: 0, market: null, sort: -1, desc: false, byGap: false,
-                day: null, match: null };
+                day: null, match: null, sport: "football" };
 let DATA = null;
 let PREV = null;          // data/previews.json
 let PREV_ERROR = null;
@@ -204,6 +204,10 @@ const hhmm = (iso) => new Date(iso).toLocaleTimeString("es-ES", { hour: "2-digit
 const isWomen = (m) => m.group === "women";
 const isCup = (m) => m.group === "cups";
 const isUefa = (m) => m.group === "uefa";
+function sportMatches() {
+  if (!PREV) return [];
+  return state.sport === "basket" ? PREV.matches.filter(isBasket) : PREV.matches.filter((m) => !isBasket(m));
+}
 const leagueName = (div) => DIV_NAMES[div] || div;
 const groupTitle = (m) => (isWomen(m) ? `Femenino · ${leagueName(m.div)}`
   : isCup(m) ? `Copas · ${m.cup || "copa"}`
@@ -233,7 +237,7 @@ const standoutText = (n) => `${n} ${n === 1 ? "línea destacada" : "líneas dest
 function mpTag(label) { return el("span", { class: `tag ${MP_TAGS[label] || ""}`, text: label }); }
 
 function renderDays() {
-  const days = [...new Set(PREV.matches.map((m) => dayKey(m.kickoff_utc)))];
+  const days = [...new Set(sportMatches().map((m) => dayKey(m.kickoff_utc)))];
   if (!days.includes(state.day)) state.day = days[0] || null;
   pills($("days"), days.map((d) => [d, dayLabel(d)]), (d) => d === state.day,
         (d) => { state.day = d; state.match = null; render(); });
@@ -242,12 +246,13 @@ function renderDays() {
 function renderMatchList() {
   const list = $("match-list");
   if (PREV_ERROR) { list.replaceChildren(el("p", { class: "muted", text: PREV_ERROR })); return; }
-  if (!PREV.matches.length) {
+  const allSport = sportMatches();
+  if (!allSport.length) {
     list.replaceChildren(el("p", { class: "muted",
       text: `No hay fichas para los próximos ${PREV.days} días (parón o jornada sin calcular).` }));
     return;
   }
-  const todays = PREV.matches.filter((m) => dayKey(m.kickoff_utc) === state.day);
+  const todays = allSport.filter((m) => dayKey(m.kickoff_utc) === state.day);
   const byDiv = new Map();
   // Primero las ligas masculinas, después "Europa", "Copas", "Femenino" y al final "Baloncesto",
   // cada una en orden de hora.
@@ -448,7 +453,7 @@ function ppPlayerTable(teamName, players) {
               return el("td", { class: `pp-stat${s.edge && !pl.low_sample ? " pp-edge" : ""}`,
                                 title: `λ ${s.lam}` },
                 `${lineStr} · ${pct(s.p)}`);
-            }))))));
+            })))))));
 }
 
 function playerSection(m) {
@@ -523,16 +528,26 @@ function renderView() {
   $("tab-teams").setAttribute("aria-selected", String(teams));
   $("tab-matches").setAttribute("aria-selected", String(!teams));
   $("meta").textContent = teams ? TEAMS_META
-    : PREV ? `${PREV.matches.length} fichas · próximos ${PREV.days} días` : "";
+    : PREV ? `${sportMatches().length} fichas · próximos ${PREV.days} días` : "";
+}
+
+function renderSportTabs() {
+  document.querySelectorAll("button.sport").forEach((b) => {
+    const active = (b.id === "tab-sport-basket") === (state.sport === "basket");
+    b.classList.toggle("on", active);
+    if (active) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  });
 }
 
 function render() {
+  if (state.sport === "basket" && state.view === "teams") state.view = "matches";
+  renderSportTabs();
   renderView();
   if (state.view === "teams") {
     if (DATA) { renderControls(); renderTable(); }
   } else if (PREV || PREV_ERROR) {
     if (PREV) {
-      const sel = PREV.matches.find((x) => x.id === state.match);
+      const sel = sportMatches().find((x) => x.id === state.match);
       if (sel) state.day = dayKey(sel.kickoff_utc); else state.match = null;
       renderDays();
     }
@@ -571,6 +586,9 @@ async function main() {
     PREV_ERROR = `No se pudieron cargar las fichas (${previews.reason.message}).`;
   }
   readHash();
+  const sfb = $("tab-sport-football"), sbb = $("tab-sport-basket");
+  if (sfb) sfb.addEventListener("click", () => { state.sport = "football"; render(); });
+  if (sbb) sbb.addEventListener("click", () => { state.sport = "basket"; state.view = "matches"; state.match = null; render(); });
   $("by-gap").addEventListener("change", (e) => { state.byGap = e.target.checked; render(); });
   $("tab-teams").addEventListener("click", () => { state.view = "teams"; render(); });
   $("tab-matches").addEventListener("click", () => { state.view = "matches"; render(); });
