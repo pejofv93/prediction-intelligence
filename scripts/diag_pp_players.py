@@ -90,31 +90,50 @@ def main():
         if post and n_with_pp == 0:
             print("   → Escritas después del 30-nov pero SIN pp_players: _pp_load falla.")
 
-    # ── 4. Mapeo (div, equipo) → hl_id ──────────────────────────────────────
-    print(f"\n4) Mapeo (div, equipo) → hl_id (_pp_team_to_hl)")
-    if n_games > 0 and upcoming:
-        games = pp.games_from_docs(hl_docs)
-        fx_mini = [{"div": p["div"], "home_team": p["home_team"], "away_team": p["away_team"]}
-                   for p in upcoming]
-        hl_of = _pp_team_to_hl(games, fx_mini)
-        total_teams = sum(2 for _ in upcoming)
-        mapped = sum(2 for p in upcoming
-                     if hl_of.get((p["div"], p["home_team"])) and hl_of.get((p["div"], p["away_team"])))
-        unmapped = [(p["div"], p["home_team"], p["away_team"]) for p in upcoming
-                    if not hl_of.get((p["div"], p["home_team"])) or not hl_of.get((p["div"], p["away_team"]))]
-        print(f"   {mapped}/{total_teams} equipos mapeados.")
-        if unmapped:
-            print(f"   Sin mapear ({len(unmapped)} partidos):")
-            for div, h, a in unmapped[:10]:
-                hm = hl_of.get((div, h))
-                am = hl_of.get((div, a))
-                print(f"     {div}  {h} vs {a}  → home_id={hm}  away_id={am}")
+    # ── 4. Llamada real a _pp_load ───────────────────────────────────────────
+    print(f"\n4) Llamada real a _pp_load(fx_mini, NOW)")
+    fx_mini = [{"div": p["div"], "home_team": p["home_team"], "away_team": p["away_team"],
+                "match_id": p.get("match_id", "?")}
+               for p in upcoming]
+    pp_hist = pp_names = pp_hl_of = pp_labels_loaded = None
+    try:
+        pp_hist, pp_names, pp_hl_of, pp_labels_loaded = _pp_load(fx_mini, NOW)
+        if pp_hist is None:
+            print("   _pp_load devolvió (None, None, None, None) — sin excepción.")
         else:
-            print("   Todos los equipos mapeados correctamente.")
-    else:
-        print("   Sin datos para verificar (hl_match_players vacío o sin fichas próximas).")
+            print(f"   _pp_load OK. Nombres de jugadores: {len(pp_names)}. Mapeo hl_of: {len(pp_hl_of)} entradas.")
+    except Exception as e:
+        import traceback
+        print(f"   _pp_load EXCEPCIÓN: {e}")
+        traceback.print_exc()
 
-    # ── 5. Resumen ───────────────────────────────────────────────────────────
+    # ── 5. Candidatos por equipo y resultado de _pp_players_data ────────────
+    print(f"\n5) Candidatos pp-v1 y resultado de _pp_players_data por partido")
+    if pp_hist is not None and upcoming:
+        from analyzers.match_preview_store import _pp_players_data
+        # season para diciembre 2026 → "2627"
+        from analyzers.match_preview_store import _season_now
+        season = _season_now(NOW)
+        print(f"   Season: {season}")
+        for p in upcoming[:8]:  # primeros 8 partidos
+            div = p["div"]
+            hid = pp_hl_of.get((div, p["home_team"]))
+            aid = pp_hl_of.get((div, p["away_team"]))
+            hcands = len(pp_hist.candidates(hid)) if hid else 0
+            acids  = len(pp_hist.candidates(aid)) if aid else 0
+            try:
+                result = _pp_players_data(pp_hist, pp_names, pp_hl_of, pp_labels_loaded,
+                                          {"div": div, "home_team": p["home_team"],
+                                           "away_team": p["away_team"]}, season)
+            except Exception as e2:
+                result = f"EXCEPCIÓN: {e2}"
+            has_players = bool(result and (result.get("home") or result.get("away"))) if isinstance(result, dict) else False
+            print(f"   {div}  {p['home_team']} vs {p['away_team']}")
+            print(f"     hid={hid} cands={hcands}  aid={aid} cands={acids}  pp_players={'OK' if has_players else ('None' if result is None else result)}")
+    elif pp_hist is None:
+        print("   Sin _pp_load OK para verificar candidatos.")
+
+    # ── 6. Resumen ───────────────────────────────────────────────────────────
     print(f"\n{SEP}")
     print("RESUMEN DE CAUSAS:")
     if not metrics_ok:
@@ -122,12 +141,15 @@ def main():
     if n_games == 0:
         print("  B) hl_match_players vacío.")
     if n_with_pp == 0 and n_without > 0 and metrics_ok and n_games > 0:
-        pre_pct = len(pre) / max(len(upcoming), 1) * 100 if 'pre' in dir() else 0
         print(f"  C) Fichas en Firestore sin pp_players:")
         if 'pre' in dir() and pre:
             print(f"     {len(pre)} fichas escritas antes del 30-nov → hash 'igual' → decide() no las reescribe.")
         if 'post' in dir() and post:
-            print(f"     {len(post)} fichas post-30-nov pero sin pp_players → _pp_load falla en la pasada.")
+            print(f"     {len(post)} fichas post-30-nov pero sin pp_players.")
+            if pp_hist is None:
+                print(f"     _pp_load falla (ver punto 4).")
+            else:
+                print(f"     _pp_load OK pero _pp_players_data devuelve None para todos los partidos (ver punto 5).")
     print(SEP)
 
 
