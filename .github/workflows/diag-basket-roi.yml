@@ -26,14 +26,29 @@ jobs:
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-      - name: Graduar 3 sports_sent (Knicks, Blazers, Kings)
+      - name: Fechas orphan sports_bball (pre/post fix 14-nov)
         env:
           PYTHONPATH: ${{ github.workspace }}
           PYTHONIOENCODING: utf-8
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
           FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
-          DRY_RUN: "false"
-        run: python scripts/grade_basket_3.py
+        run: python scripts/diag_orphan_dates.py
+
+      - name: Backfill dry-run (orphans vs predictions Firestore)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          PYTHONIOENCODING: utf-8
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+        run: python scripts/diag_backfill_dryrun.py
+
+      - name: Diagnóstico Galatasaray vs Aston Villa (EL)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          PYTHONIOENCODING: utf-8
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+        run: python scripts/diag_gala_villa.py
 
       - name: Cruce sports_bball vs sports_sent + detalle sin graduar
         env:
