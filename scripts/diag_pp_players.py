@@ -10,7 +10,9 @@ Comprueba en solo lectura:
 """
 from __future__ import annotations
 import os, sys, json
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "services", "sports-agent"))
 
 from datetime import datetime, timezone, timedelta
 from collections import Counter
