@@ -163,7 +163,16 @@ def _pp_load(fx: list[dict], now: datetime):
         return None, None, None, None
 
     from shared.firestore_client import iter_all
-    docs = [d.to_dict() or {} for d in iter_all("hl_match_players")]
+    fixture_divs = list({f["div"] for f in fx if f.get("div")})
+    if not fixture_divs:
+        return None, None, None, None
+    recent = set(str(s) for s in pp.RECENT_SEASONS)
+    docs = []
+    for div in fixture_divs:
+        for snap in iter_all("hl_match_players", where=("div", "==", div)):
+            d = snap.to_dict() or {}
+            if str(d.get("season", "")) in recent:
+                docs.append(d)
     if not docs:
         return None, None, None, None
 
@@ -479,8 +488,23 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
     pp_hist = pp_names = pp_hl_of = pp_labels = None
     try:
         pp_hist, pp_names, pp_hl_of, pp_labels = _pp_load(fx, now)
-    except Exception:
-        logger.warning("match_previews: jugadores no disponibles", exc_info=True)
+    except Exception as _pp_exc:
+        logger.error("match_previews: jugadores no disponibles — %s", _pp_exc, exc_info=True)
+        _tg_url = os.environ.get("TELEGRAM_BOT_URL", "")
+        _cr_tok = os.environ.get("CLOUD_RUN_TOKEN", "")
+        if _tg_url and _cr_tok:
+            from shared.firestore_client import col as _col
+            _day = f"jugadores_alert_{now.strftime('%Y-%m-%d')}"
+            try:
+                _col(STATE).document(_day).create({"at": now.isoformat()})
+                async with httpx.AsyncClient(timeout=10.0) as _hx:
+                    await _hx.post(
+                        f"{_tg_url}/send-alert",
+                        headers={"x-cloud-token": _cr_tok},
+                        json={"type": "trend", "data": {"text": f"⚠️ fichas: jugadores no disponibles\n{_pp_exc}"}},
+                    )
+            except Exception:
+                pass
 
     to_write: dict[str, dict] = {}
     counts: dict[str, int] = defaultdict(int)
