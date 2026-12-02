@@ -195,6 +195,70 @@ def _base_match_id(match_id: str) -> str:
     return match_id
 
 
+def _slugify_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFD", (name or "").lower()))
+
+
+def _names_match_grader(a: str, b: str) -> bool:
+    """True si los nombres de equipo son compatibles (incluye contención, tolerante a tildes)."""
+    na, nb = _slugify_name(a), _slugify_name(b)
+    return bool(na and nb) and (na == nb or na in nb or nb in na)
+
+
+async def _check_result_by_teams(
+    home: str, away: str, match_date_str: str
+) -> tuple[str | None, tuple[int, int] | None]:
+    """
+    Fallback para check_result/check_score cuando el match_id no existe en
+    match_results pero el partido sí lo hace bajo un ID distinto (p.ej.
+    CL_SF_16938980 cuyo resultado está guardado como 575395 por football-data).
+    Busca en match_results por home_team + away_team + fecha (±1 día).
+
+    Si hay más de un candidato coincidente no gradúa (ambigüedad) y lo registra
+    en el log para evitar clasificar el partido equivocado.
+    """
+    day = str(match_date_str or "")[:10]
+    if not home or not away or len(day) != 10:
+        return None, None
+    _WINNER_MAP = {"H": "HOME_WIN", "A": "AWAY_WIN", "D": "DRAW"}
+    try:
+        day_dt = datetime.fromisoformat(day).date()
+        day_lo = str(day_dt - timedelta(days=1))
+        day_hi = str(day_dt + timedelta(days=1)) + "Z"
+        candidates = list(
+            col("match_results")
+            .where(filter=FieldFilter("match_date", ">=", day_lo))
+            .where(filter=FieldFilter("match_date", "<=", day_hi))
+            .stream()
+        )
+        matches = [
+            snap for snap in candidates
+            if _names_match_grader((snap.to_dict() or {}).get("home_team", ""), home)
+            and _names_match_grader((snap.to_dict() or {}).get("away_team", ""), away)
+        ]
+        if len(matches) > 1:
+            logger.warning(
+                "_check_result_by_teams: %d candidatos para %s vs %s %s — no se gradúa (ambigüedad): %s",
+                len(matches), home, away, day, [s.id for s in matches],
+            )
+            return None, None
+        if len(matches) == 1:
+            d = matches[0].to_dict() or {}
+            actual = _WINNER_MAP.get(d.get("winner"))
+            gh, ga = d.get("goals_home"), d.get("goals_away")
+            score = (int(gh), int(ga)) if gh is not None and ga is not None else None
+            logger.info(
+                "_check_result_by_teams: %s vs %s %s → doc=%s winner=%s",
+                home, away, day, matches[0].id, d.get("winner"),
+            )
+            return actual, score
+    except Exception:
+        logger.warning(
+            "_check_result_by_teams(%s vs %s, %s): error", home, away, day, exc_info=True,
+        )
+    return None, None
+
+
 async def check_result(match_id: str) -> str | None:
     """
     Busca resultado en match_results (Firestore) primero.
@@ -1918,6 +1982,14 @@ async def grade_sent_alerts(max_age_days: int = 30) -> dict:
             try:
                 actual = await check_result(mid)
                 score = await check_score(mid) if needs_score and actual else None
+                # Fallback por equipos+fecha: maneja CL_SF_* cuyo resultado existe
+                # bajo el match_id numérico de football-data (p.ej. CL_SF_16938980 → 575395).
+                if actual is None and data.get("home_team") and data.get("away_team") and data.get("match_date"):
+                    actual, score_fb = await _check_result_by_teams(
+                        str(data["home_team"]), str(data["away_team"]), str(data["match_date"])
+                    )
+                    if actual is not None and needs_score and score_fb is not None:
+                        score = score_fb
                 return actual, score, needs_score
             except Exception:
                 return None, None, needs_score
