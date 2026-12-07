@@ -144,7 +144,61 @@ def main() -> int:
     with open(os.environ.get("DETAIL_FILE", "detalle.json"), "w", encoding="utf-8") as f:
         json.dump(rows, f, ensure_ascii=False, indent=1, default=str)
     print(f"    detalle de {len(rows)} BUY_NO en el artefacto (no en el log)")
+    _audit_markets_and_worst(start, end)
     return 0
+
+
+def _foot(d) -> bool:
+    s = str(d.get("sport") or "").lower()
+    lg = str(d.get("league") or "").upper()
+    return s not in ("basketball", "nba", "tennis") and lg not in ("NBA", "ACB", "EUROLEAGUE") \
+        and not lg.startswith(("ATP", "WTA"))
+
+
+def _audit_markets_and_worst(start, end) -> None:
+    """f) Fútbol: mercados enviados a Telegram (alerts_sent sports_sent) por mercado, desde cuándo
+    y por semana; y la "Peor señal" del semanal: de qué grupo sale (predictions de la semana:
+    enviadas, en sombra o sin enviar). Solo agregados: ni equipos ni ids."""
+    alerts = [d.to_dict() or {} for d in iter_all("alerts_sent", where=("type", "in", ["sports_sent", "sports_shadow"]))]
+    sent = [a for a in alerts if a.get("type") == "sports_sent" and _foot(a)]
+    print("\n[f] fútbol enviado a Telegram (alerts_sent sports_sent) por mercado: total · primer envío · último")
+    for mk in sorted({str(a.get("market_type") or "h2h") for a in sent}):
+        ds = sorted(d for a in sent if str(a.get("market_type") or "h2h") == mk and (d := _dt(a.get("sent_at"))))
+        print(f"    {mk:12} {len(ds):5} · {ds[0]:%Y-%m-%d} · {ds[-1]:%Y-%m-%d}" if ds else f"    {mk:12} 0")
+    weeks: dict = {}
+    for a in sent:
+        if (d := _dt(a.get("sent_at"))) and d >= end - timedelta(weeks=8):
+            iso = d.isocalendar()
+            weeks.setdefault(f"{iso[0]}-W{iso[1]:02d}", Counter())[str(a.get("market_type") or "h2h")] += 1
+    print("    últimas 8 semanas, por mercado:", {w: dict(c) for w, c in sorted(weeks.items())})
+
+    by_pid: dict = {}
+    for a in alerts:
+        if _foot(a):
+            by_pid[str(a.get("prediction_id") or "")] = "sombra" if a.get("type") == "sports_shadow" else "enviada"
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    preds = [(d.id, d.to_dict() or {}) for d in col("predictions")
+             .where(filter=FieldFilter("created_at", ">=", start))
+             .where(filter=FieldFilter("created_at", "<", end)).stream()]
+    preds = [(i, p) for i, p in preds if not p.get("stale_odds")]
+
+    def status(i, p):
+        for k in (p.get("prediction_id"), i, p.get("match_id")):
+            if k and str(k) in by_pid:
+                return by_pid[str(k)]
+        return "sin enviar"
+
+    print(f"[f] predictions de la semana (las que mira 'Mejor/Peor señal'): {len(preds)}")
+    print("    por deporte/mercado/estado/resultado:",
+          dict(Counter(f"{'fútbol' if _foot(p) else 'otro'}/{p.get('market_type') or 'h2h'}/{status(i, p)}/"
+                       f"{p.get('correct')}" for i, p in preds)))
+    wrong = [(i, p) for i, p in preds if p.get("correct") is False]
+    if wrong:
+        i, w = min(wrong, key=lambda x: float(x[1].get("confidence") or 1))
+        print(f"    'Peor señal' (regla del semanal: menor confianza entre las fallidas): deporte "
+              f"{'fútbol' if _foot(w) else 'otro'} · mercado {w.get('market_type') or 'h2h'} · {status(i, w)}")
+    ok_sent = [(i, p) for i, p in wrong if status(i, p) == "enviada"]
+    print(f"    fallidas: {len(wrong)} · de ellas enviadas: {len(ok_sent)}")
 
 
 if __name__ == "__main__":
