@@ -206,3 +206,14 @@ def test_ficha_forma_de_mp_v1_y_muestra_insuficiente_si_falta_un_lado():
     g = mu.predict_uefa_match(eng, "CL", "2122", "2022-05-30", "Iberia 1", None, labels=labels)
     assert g["low_sample"] and g["teams"]["away"]["insufficient"]
     assert g["stats"]["corners"]["lines"]["home"]["label"] == mp.LABEL_LOW_SAMPLE
+
+
+def test_alias_fijos_por_id_mandan_y_respetan_la_liga_con_csv():
+    # 7-dic: PSG, Sporting, Union SG… no se emparejan por votos (nombres poco parecidos).
+    tdiv = {("Paris SG", "2627"): "F1", ("Sp Lisbon", "2526"): "P1", ("Ath Madrid", "2627"): "SP1"}
+    res = mu.make_resolver({73119: "Otro nombre", 5: "Ath Madrid"}, tdiv)
+    assert res(73119, "Paris Saint Germain", "2627") == "Paris SG"          # el alias manda sobre el voto
+    assert res("194812", "Sporting CP", "2627") == "Sp Lisbon"              # liga la temporada anterior
+    assert res(1186227, "Union Saint-Gilloise", "2627") is None             # sin St. Gilloise en el CSV
+    assert res(5, "x", "2627") == "Ath Madrid" and res(None, "x", "2627") is None
+    assert set(mu.HL_ID_ALIASES) == {73119, 194812, 1186227, 451814, 452665, 216938, 480748}

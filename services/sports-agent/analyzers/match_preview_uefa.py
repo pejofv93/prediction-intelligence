@@ -84,10 +84,26 @@ def team_divs_all(hist: mp.History) -> dict[tuple[str, str], str]:
     return out
 
 
+# Alias fijos por id de Highlightly (7-dic, decisión del usuario): clubes cuyo nombre en Highlightly
+# se parece poco al de football-data, así que el voto por nombre (los dos lados ≥ 0,75) nunca los
+# empareja. Sacados con la búsqueda por descarte de scripts/ops/uefa_preview_show.py: en los partidos
+# de liga de cada uno, el rival sí se empareja y el otro lado de la fila del CSV es siempre este nombre
+# (votos 46/46 a 53/53; Union Saint-Gilloise 49/50). Mandan sobre el mapa de votos.
+HL_ID_ALIASES: dict[int, str] = {
+    73119: "Paris SG",          # Paris Saint Germain · F1
+    194812: "Sp Lisbon",        # Sporting CP · P1
+    1186227: "St. Gilloise",    # Union Saint-Gilloise · B1
+    451814: "Ath Madrid",       # Atlético Madrid · SP1
+    452665: "Ath Bilbao",       # Athletic Club · SP1
+    216938: "Hearts",           # Heart of Midlothian · SC0
+    480748: "Buyuksehyr",       # İstanbul Başakşehir · T1
+}
+
+
 def make_resolver(ids: dict, tdiv: dict[tuple[str, str], str]) -> Callable[[object, str, str], Optional[str]]:
     """resolve(id de Highlightly, nombre de Highlightly, temporada) → nombre de football-data o None.
-    SOLO por id: el nombre del mapa si ese equipo tiene liga con CSV esa temporada o la anterior. El
-    nombre de Highlightly no se usa (se mantiene en la firma para los que llaman)."""
+    SOLO por id: el alias fijo (HL_ID_ALIASES) o el nombre del mapa, si ese equipo tiene liga con CSV
+    esa temporada o la anterior. El nombre de Highlightly no se usa (se mantiene en la firma)."""
     by_season: dict[str, set] = defaultdict(set)
     for t, s in tdiv:
         by_season[s].add(t)
@@ -95,7 +111,9 @@ def make_resolver(ids: dict, tdiv: dict[tuple[str, str], str]) -> Callable[[obje
     def resolve(hl_id, hl_name: str, season: str) -> Optional[str]:
         if hl_id is None:
             return None
-        n = ids.get(hl_id, ids.get(str(hl_id)))
+        n = HL_ID_ALIASES.get(int(hl_id)) if str(hl_id).isdigit() else None
+        if n is None:
+            n = ids.get(hl_id, ids.get(str(hl_id)))
         if n is None and str(hl_id).isdigit():
             n = ids.get(int(hl_id))
         if n is None:
