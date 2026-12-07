@@ -495,15 +495,36 @@ async def send_weekly_report() -> JSONResponse:
         worst_edge = 0.0
         worst_error = "N/A"
 
-        if week_preds:
-            correct_preds = [p for p in week_preds if p.get("correct") is True]
+        # Mejor/Peor señal: solo lo ENVIADO a Telegram (alerts_sent sports_sent). predictions guarda
+        # todo lo generado (sombra y sin enviar, también baloncesto): W49 sacó como "Peor señal" un
+        # "Ambos marcan" que nunca se envió.
+        # La misma lectura da la línea "Enviadas" del bloque de fútbol (weekly_football).
+        import weekly_football as wf
+        _sent_docs: list[dict] = []
+        try:
+            from shared.firestore_client import iter_all
+            _sent_docs = [d.to_dict() or {} for d in iter_all("alerts_sent", where=("type", "==", "sports_sent"))]
+            _sent_ok = True
+        except Exception:
+            logger.warning("send-weekly-report: no se pudo leer alerts_sent (sin enviadas ni mejor/peor señal)",
+                           exc_info=True)
+            _sent_ok = False
+        _sent_keys = {str(a.get("prediction_id") or "") for a in _sent_docs}
+        _sent_keys.discard("")
+        sent_football = wf.sent_week(_sent_docs, week_start, week_end)
+        sent_preds = [p for d, p in zip(pred_docs, (d.to_dict() for d in pred_docs))
+                      if not p.get("stale_odds")
+                      and any(str(k) in _sent_keys for k in (p.get("prediction_id"), d.id) if k)]
+
+        if sent_preds:
+            correct_preds = [p for p in sent_preds if p.get("correct") is True]
             if correct_preds:
                 best_pred = max(correct_preds, key=lambda p: float(p.get("edge") or 0))
                 best_match = _describe_bet(best_pred)
                 best_edge = float(best_pred.get("edge") or 0)
                 best_result = best_pred.get("result", "N/A") or "N/A"
 
-            wrong_preds = [p for p in week_preds if p.get("correct") is False]
+            wrong_preds = [p for p in sent_preds if p.get("correct") is False]
             if wrong_preds:
                 worst_pred = min(wrong_preds, key=lambda p: float(p.get("confidence") or 1))
                 worst_match = _describe_bet(worst_pred)
@@ -732,6 +753,8 @@ async def send_weekly_report() -> JSONResponse:
         }
 
         report_text = generate_weekly_report(week_stats, weights_before, weights_after)
+        if _sent_ok:
+            report_text = wf.rewrite(report_text, sent_football)
         if not await send_message(report_text, message_thread_id=TELEGRAM_DAILY_THREAD_ID):
             logger.error("send-weekly-report: Telegram no aceptó el reporte de %s", prev_week)
             return JSONResponse(
