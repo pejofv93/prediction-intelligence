@@ -2052,7 +2052,7 @@ def kelly_criterion(ev: float, decimal_odds: float) -> float:
     return round(max(0.0, min(0.05, fraction)), 4)
 
 
-async def _send_telegram_alert(prediction: dict) -> bool:
+async def _send_telegram_alert(prediction: dict) -> tuple[bool, bool]:
     """
     Envia alerta al telegram-bot via POST /send-alert.
     Devuelve True si el bot confirma sent=True (mensaje entregado al usuario).

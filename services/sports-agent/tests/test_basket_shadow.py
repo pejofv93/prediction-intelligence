@@ -32,7 +32,7 @@ def _run_save(monkeypatch, pred, existing=None):
     sent, saved = [], []
     async def fake_send(payload):
         sent.append(payload)
-        return True
+        return True, False      # (enviada, sombra): firma desde 84f94b0
     monkeypatch.setattr(vbe, "_send_telegram_alert", fake_send)
     monkeypatch.setattr(vbe, "_build_alert_payload", lambda p, e: p)
 
