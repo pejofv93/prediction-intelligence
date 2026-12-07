@@ -41,9 +41,9 @@ on:
         description: "Solo el repartidor (/dispatch): true = hacer lo mismo que el cron"
         default: "false"
       basket_liga:
-        description: "basket_previews / basket_grade: EUR (Euroliga) o NBA"
+        description: "basket_previews / basket_grade: EUR (Euroliga), NBA o ACB"
         type: choice
-        options: ["EUR", "NBA"]
+        options: ["EUR", "NBA", "ACB"]
         default: "EUR"
 
 concurrency:
@@ -174,10 +174,11 @@ jobs:
           grep -q '^done ' out.txt
           grep -q '^summary: {"ok": true' out.txt
 
-      - name: Programado — baloncesto (Euroliga y NBA), fichas y graduación (escriben; no bloquea)
+      - name: Programado — baloncesto (Euroliga, NBA y ACB), fichas y graduación (escriben; no bloquea)
         # Independiente de los otros pasos. Euroliga: calendario del feed de la Euroliga (sin clave) e
         # historial eur_games. NBA (desde el 28-nov): calendario del scoreboard de ESPN (sin clave) e
-        # historial nba_games. Los dos historiales, de la tarea diaria de las 06:30 UTC. Sin
+        # historial nba_games. Los dos historiales, de la tarea diaria de las 06:30 UTC. ACB (desde el
+        # 7-dic): calendario e historial de hlb_games (hlb-load-daily, 06:20 y 18:20 UTC). Sin
         # match_preview_metrics/bp-v1-{liga}_backtest no escribe fichas (aviso en verde). Cada liga y
         # cada parte corre aunque falle otra. El resumen solo lleva recuentos e ids.
         if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.programado == 'true') }}
@@ -186,7 +187,8 @@ jobs:
           set -uo pipefail
           fallos=""
           for path in "run-basket-previews?dry_run=false&league=EUR" "run-basket-grade?dry_run=false&league=EUR" \
-                      "run-basket-previews?dry_run=false&league=NBA" "run-basket-grade?dry_run=false&league=NBA"; do
+                      "run-basket-previews?dry_run=false&league=NBA" "run-basket-grade?dry_run=false&league=NBA" \
+                      "run-basket-previews?dry_run=false&league=ACB" "run-basket-grade?dry_run=false&league=ACB"; do
             echo "== $path"
             curl -X POST "${{ secrets.SPORTS_AGENT_URL }}/$path" \
               -H "x-cloud-token: ${{ secrets.CLOUD_RUN_TOKEN }}" \
