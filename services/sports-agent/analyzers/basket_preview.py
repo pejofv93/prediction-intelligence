@@ -75,8 +75,20 @@ DESIGN_SEASONS: dict[str, tuple[str, ...]] = {"EUR": ("E2025",)}
 # Temporadas recientes por liga (decisión del usuario, 28-nov, la misma regla que Europa): con ellas
 # juntas el modelo no puede salir peor que la referencia (diferencia media de Brier por partido ≤ 0
 # frente a la media de la liga y frente a la del equipo; sin partidos = no cumple) para llevar ⭐.
-# Solo NBA: la Euroliga sigue con su regla del 26-nov.
-RECENT_SEASONS: dict[str, tuple[str, ...]] = {"NBA": ("N2025", "N2026")}
+# NBA y ACB (7-dic, la misma regla): la Euroliga sigue con su regla del 26-nov.
+RECENT_SEASONS: dict[str, tuple[str, ...]] = {"NBA": ("N2025", "N2026"), "ACB": ("A2025", "A2026")}
+# Líneas de la PRIMERA MITAD de una temporada (por jornadas) y evaluación desde la segunda mitad
+# (decisión del usuario, 7-dic: en la ACB, 2024-25 casi no tiene estadísticas en Highlightly).
+LINES_FIRST_HALF: dict[str, str] = {"ACB": "A2025"}
+
+
+def half_cutoff(games: list[dict], league: str, season: str) -> Optional[str]:
+    """Primer día de la jornada que abre la segunda mitad de `season` (jornadas en orden de su
+    primer día); None si la temporada no tiene al menos 2 jornadas."""
+    groups = _groups([g for g in games if g["league"] == league and g["season"] == season])
+    if len(groups) < 2:
+        return None
+    return min(g["date"] for g in groups[len(groups) // 2])
 
 
 def market_key(stat: str, scope: str) -> str:
@@ -381,7 +393,8 @@ def _groups(games: list[dict]) -> list[list[dict]]:
 def backtest_rows(hist: History, league: str, seasons: Iterable[str], lines: dict[str, tuple],
                   k: float = SHRINK_K, counts: Optional[dict] = None,
                   resid: Optional[Residuals] = None, correct: bool = BIAS_CORRECTION,
-                  bias_acc: Optional[dict] = None) -> dict[str, list[tuple]]:
+                  bias_acc: Optional[dict] = None,
+                  eval_from: Optional[dict[str, str]] = None) -> dict[str, list[tuple]]:
     """
     Walk-forward por jornada: cada jornada se predice solo con lo jugado antes de su primer día;
     sus residuos entran después. Filas (season, liga, mercado, línea, y, p_ref, p_modelo, partido)
@@ -389,7 +402,10 @@ def backtest_rows(hist: History, league: str, seasons: Iterable[str], lines: dic
     Los dos equipos con al menos MIN_CUR partidos de la temporada antes del corte.
     correct: media corregida con el residuo medio de las jornadas anteriores. bias_acc: si se da,
     recoge por estadística (real − media usada) del total en los partidos evaluados.
+    eval_from: {temporada: día}: en esa temporada solo se evalúan las jornadas que empiezan ese día
+    o después (las anteriores, de donde salen las líneas, solo dejan residuos).
     """
+    eval_from = eval_from or {}
     counts = counts if counts is not None else defaultdict(int)
     resid = resid or Residuals()
     out = {"vs_liga": [], "vs_equipo": []}
@@ -397,9 +413,11 @@ def backtest_rows(hist: History, league: str, seasons: Iterable[str], lines: dic
     # Los residuos de la temporada anterior a la primera evaluada también cuentan (calentamiento)
     warm = [prev_season(seasons[0])] if seasons else []
     for season in warm + seasons:
-        evaluate = season in seasons
         for grp in _groups(hist.by_ls.get((league, season), [])):
             cutoff = min(g["date"] for g in grp)
+            evaluate = season in seasons and cutoff >= eval_from.get(season, "")
+            if season in seasons and not evaluate:
+                counts["lineas_primera_mitad"] += len(grp)
             done = []
             for g in grp:
                 e = expected(hist, league, season, cutoff, g["home"], g["away"], k)

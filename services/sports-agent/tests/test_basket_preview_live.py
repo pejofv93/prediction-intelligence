@@ -308,3 +308,80 @@ def test_graduacion_por_liga_nba_con_nba_games(monkeypatch):
     s = asyncio.run(bl.run_basket_grade(now=later, previews=nba + eur, graded={}, all_grades=[]))
     assert s["league"] == "EUR" and all(c == "eur_games" for c, _ in pedidos)
     assert not any(i.startswith("N20") for _, ids in pedidos for i in ids)
+
+
+# ── ACB (7-dic): calendario e historial de hlb_games (Highlightly baloncesto) ───────────────
+
+def _acb_docs():
+    """hlb_games inventados: A2025 entera y A2026 hasta el día anterior a NOW (terminados, con
+    estadísticas), más 3 por jugar: dos en la ventana y uno fuera; ids de Highlightly como gamecode."""
+    rng = random.Random(11)
+    out, mid = [], 5000
+    pairs = [(h, a) for h in TEAMS for a in TEAMS if h != a]
+    for season, start in (("A2025", date(2025, 9, 27)), ("A2026", date(2026, 9, 26))):
+        for r in range(len(pairs) // 3):
+            day = start + timedelta(days=4 * r)
+            if day >= NOW.date():
+                break
+            for h, a in pairs[r * 3:(r + 1) * 3]:
+                mid += 1
+                out.append({"match_id": mid, "league": "ACB", "season": season, "date": day.isoformat(),
+                            "kickoff_utc": f"{day.isoformat()}T18:00:00.000Z", "round": r + 1,
+                            "home_code": h[0], "away_code": a[0], "home_team": h[1], "away_team": a[1],
+                            "finished": True, "complete": True, "ot_periods": 0,
+                            "home": _side(rng, 86 if h[0] == "ZRV" else 80), "away": _side(rng)})
+    for mid, (h, a), ko in ((9001, (TEAMS[0], TEAMS[1]), "2026-11-26T19:00:00.000Z"),
+                            (9002, (TEAMS[2], TEAMS[3]), "2026-11-27T18:30:00.000Z"),
+                            (9003, (TEAMS[4], TEAMS[5]), "2026-12-06T18:30:00.000Z")):       # fuera de la ventana
+        out.append({"match_id": mid, "league": "ACB", "season": "A2026", "date": ko[:10], "kickoff_utc": ko,
+                    "round": 9, "home_code": h[0], "away_code": a[0], "home_team": h[1], "away_team": a[1],
+                    "finished": False, "status": "pending"})
+    return out
+
+
+def test_acb_calendario_de_hlb_games_solo_ventana_y_sin_jugar():
+    fx = bl.fixtures_from_hlb(_acb_docs(), NOW, 3)
+    assert [f["match_id"] for f in fx] == ["ACB_A2026_9001", "ACB_A2026_9002"]
+    f = fx[0]
+    assert f["kickoff_utc"] == "2026-11-26T19:00:00+00:00" and f["gamecode"] == "9001"
+    assert (f["div"], f["league_name"], f["home_code"], f["home_team"]) == ("ACB", "ACB", "ZRV", "Zorrovia Norte")
+    assert bl.result_doc_id(f) == "9001"
+    assert bl.result_doc_id({"league": "NBA", "season": "N2026", "gamecode": "401"}) == "N2026_401"
+
+
+def test_acb_fichas_sin_escribir_y_graduacion_con_hlb_games(monkeypatch):
+    escritos = []
+    monkeypatch.setattr(bl, "_set_docs", lambda c, d: escritos.append((c, d)))
+    docs = _acb_docs()
+    got = {}
+    s = _run(league="ACB", feed=docs, docs=docs, collect=got)
+    assert s["ok"] and s["league"] == "ACB" and s["fixtures_window"] == 2 and s["would_write"] == 2
+    assert s["history_games"] == sum(1 for d in docs if d["finished"])
+    assert not escritos and "Zorrovia" not in repr(s)
+    p = got["ACB_A2026_9001"]
+    assert p["group"] == "basket" and p["div"] == "ACB" and p["labels_source"] == "bp-v1-ACB_backtest"
+    assert p["data_cutoff"] < "2026-11-25"
+    # Graduación: hlb_games por id de Highlightly; solo las fichas de la ACB.
+    later = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+    game = {"match_id": 9001, "season": "A2026", "date": "2026-11-26", "home_code": "ZRV", "away_code": "QMR",
+            "home": {"pts": 90, "reb": 38, "ast": 20, "fg3m": 12}, "away": {"pts": 80, "reb": 30, "ast": 14,
+                                                                          "fg3m": 6}}
+    pedidos = []
+
+    def fake_get_many(coll, ids):
+        pedidos.append((coll, sorted(ids)))
+        return {"9001": game} if coll == "hlb_games" else {}
+    monkeypatch.setattr(bl, "_get_many", fake_get_many)
+    out = {}
+    s = asyncio.run(bl.run_basket_grade(dry_run=False, now=later, previews=list(got.values()), graded={},
+                                        all_grades=[], write=lambda c, d: out.setdefault(c, {}).update(d),
+                                        league="ACB"))
+    assert s["ok"] and s["counts"] == {"graduada": 1, "esperando hlb_games": 1}
+    assert pedidos == [("hlb_games", ["9001", "9002"])]
+    assert set(out[bl.GRADES_B]) == {"ACB_A2026_9001"}
+    assert set(out["match_preview_metrics"]) == {"bp-v1-ACB_live"}
+
+
+def test_acb_sin_hlb_games_es_fallo():
+    s = _run(league="ACB", feed=[], docs=[])
+    assert not s["ok"] and "hlb_games" in s["errors"][0]

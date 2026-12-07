@@ -488,7 +488,7 @@ async def run_basket_previews_job(dry_run: bool = True, days: int = 3, league: s
     from analyzers.basket_preview_live import HISTORY_COLL, run_basket_previews
     league = league.upper()
     if league not in HISTORY_COLL:
-        raise HTTPException(status_code=400, detail="league: EUR o NBA")
+        raise HTTPException(status_code=400, detail="league: EUR, NBA o ACB")
     return _stream_with_summary("basket-previews", run_basket_previews, dry_run=dry_run, days=days, league=league)
 
 
@@ -500,7 +500,7 @@ async def run_basket_grade_job(dry_run: bool = True, league: str = "EUR") -> Str
     from analyzers.basket_preview_live import HISTORY_COLL, run_basket_grade
     league = league.upper()
     if league not in HISTORY_COLL:
-        raise HTTPException(status_code=400, detail="league: EUR o NBA")
+        raise HTTPException(status_code=400, detail="league: EUR, NBA o ACB")
     return _stream_with_summary("basket-grade", run_basket_grade, dry_run=dry_run, league=league)
 
 

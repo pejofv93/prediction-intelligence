@@ -103,11 +103,12 @@ def by_season(rows: dict, seasons: list[str]) -> list[str]:
     return out
 
 
-def compare_uncorrected(hist, league: str, evals: list[str], lines: dict, met_corr: dict) -> list[str]:
+def compare_uncorrected(hist, league: str, evals: list[str], lines: dict, met_corr: dict,
+                        eval_from: dict | None = None) -> list[str]:
     """Brier del modelo sin corregir el sesgo frente al corregido, por mercado (frente a la liga)."""
     from analyzers.match_preview import market_metrics
     acc: dict = {}
-    rows = bp.backtest_rows(hist, league, evals, lines, correct=False, bias_acc=acc)
+    rows = bp.backtest_rows(hist, league, evals, lines, correct=False, bias_acc=acc, eval_from=eval_from)
     raw = {v["market"]: v for v in market_metrics(rows["vs_liga"]).values() if v["div"] == "ALL"}
     cor = {v["market"]: v for v in met_corr.values() if v["div"] == "ALL"}
     out = ["\nSin corregir el sesgo → corregido  mercado: Brier modelo (diferencia frente a la liga)"]
@@ -135,15 +136,28 @@ def compute(games: list[dict], league: str) -> dict:
     lines_out = [f"Liga {league}: {len(games)} partidos · calentamiento {warm} · evaluadas {evals}",
                  "Partidos por temporada: " + str(dict(sorted(Counter(g["season"] for g in games).items()))),
                  "Con prórroga: " + str(sum(1 for g in games if g["ot"]))]
-    lines = bp.lines_for(league, [g for g in games if g["season"] == warm])
-    origin = "aprobadas (FIXED_LINES)" if bp.FIXED_LINES.get(league) else f"percentiles 25/50/75 de {warm}"
+    eval_from: dict = {}
+    half = bp.LINES_FIRST_HALF.get(league)
+    cut = bp.half_cutoff(games, league, half) if half in evals else None
+    if cut:
+        # Líneas de la primera mitad de `half`; esa mitad no se evalúa (solo deja residuos).
+        eval_from = {half: cut}
+        lines = bp.FIXED_LINES.get(league) or bp.fixed_lines(
+            [g for g in games if g["season"] == half and g["date"] < cut])
+        origin = ("aprobadas (FIXED_LINES)" if bp.FIXED_LINES.get(league)
+                  else f"percentiles 25/50/75 de la primera mitad de {half}, antes del {cut}")
+        lines_out.append(f"Evaluación de {half} desde el {cut} (segunda mitad): "
+                         f"{sum(1 for g in games if g['season'] == half and g['date'] >= cut)} partidos")
+    else:
+        lines = bp.lines_for(league, [g for g in games if g["season"] == warm])
+        origin = "aprobadas (FIXED_LINES)" if bp.FIXED_LINES.get(league) else f"percentiles 25/50/75 de {warm}"
     lines_out.append(f"\nLíneas fijas ({origin}):")
     for mk in sorted(lines):
         lines_out.append(f"  {mk:11} {lines[mk]}")
     hist = bp.History(games)
     counts = Counter()
     acc: dict = {}
-    rows = bp.backtest_rows(hist, league, evals, lines, counts=counts, bias_acc=acc)
+    rows = bp.backtest_rows(hist, league, evals, lines, counts=counts, bias_acc=acc, eval_from=eval_from)
     lines_out.append(f"\nRecuentos: {dict(counts)}")
     lines_out.append(f"Corrección de sesgo: {'sí' if bp.BIAS_CORRECTION else 'no'}")
     lines_out.append("Sesgo medio del total (real − media usada): "
@@ -160,7 +174,7 @@ def compute(games: list[dict], league: str) -> dict:
     lines_out.append(f"\nLíneas evaluadas por temporada: {dict(sorted(n_season.items()))}")
     lines_out += by_season(rows, evals)
     if bp.BIAS_CORRECTION and met.get("vs_liga"):
-        lines_out += compare_uncorrected(hist, league, evals, lines, met["vs_liga"])
+        lines_out += compare_uncorrected(hist, league, evals, lines, met["vs_liga"], eval_from)
     clean = [s for s in evals if s not in bp.DESIGN_SEASONS.get(league, ())]
     met_clean = None
     if clean and clean != evals:
@@ -188,7 +202,7 @@ def compute(games: list[dict], league: str) -> dict:
             "recent": ({k: {v["market"]: {f: v[f] for f in ("n_matches", "delta", "ci_lo", "ci_hi")}
                             for v in m.values() if v["div"] == "ALL"}
                         for k, m in zip(("vs_liga", "vs_equipo"), met_recent)} if met_recent is not None else None),
-            "counts": dict(counts), "n_matches": counts.get("evaluados", 0),
+            "counts": dict(counts), "n_matches": counts.get("evaluados", 0), "eval_from": eval_from,
             "metrics": {k: {v["market"]: {f: v[f] for f in METRIC_FIELDS} for v in m.values() if v["div"] == "ALL"}
                         for k, m in met.items()}}
 
@@ -200,6 +214,7 @@ def backtest_doc(out: dict, league: str, now_iso: str) -> dict:
             "warmup": out["warmup"], "seasons": out["seasons"], "counts": out["counts"],
             "n_matches": out["n_matches"], "lines": {mk: list(v) for mk, v in out["lines"].items()},
             "labels": out["labels"], "metrics": out["metrics"], "clean_seasons": out.get("clean_seasons"),
+            **({"eval_from": out["eval_from"]} if out.get("eval_from") else {}),
             **({"recent_seasons": out["recent_seasons"], "recent": out["recent"]}
                if out.get("recent_seasons") is not None else {}),
             "rule": ("ventaja medida: IC95 por partido de (Brier modelo − Brier referencia) entero bajo 0 "

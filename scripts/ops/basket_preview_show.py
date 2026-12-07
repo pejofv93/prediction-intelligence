@@ -67,7 +67,7 @@ def telegram_preview(previews: list[dict]) -> list[str]:
 
 
 def main() -> int:
-    league = (os.environ.get("LIGA") or "EUR").upper()      # EUR (Euroliga) o NBA
+    league = (os.environ.get("LIGA") or "EUR").upper()      # EUR (Euroliga), NBA o ACB
     if league not in bl.HISTORY_COLL:
         print(f"LIGA debe ser una de {sorted(bl.HISTORY_COLL)}")
         return 1

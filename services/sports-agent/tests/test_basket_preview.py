@@ -196,7 +196,33 @@ def test_etiquetas_nba_no_peor_en_las_recientes():
     labels = bp.labels_from_backtest(todo, todo, recent=(liga, equipo))
     assert labels == {"ast_total": ref, "pts_team": edge, "reb_team": ref}
     assert bp.labels_from_backtest(todo, todo) == {"ast_total": edge, "pts_team": edge, "reb_team": edge}
-    assert bp.RECENT_SEASONS == {"NBA": ("N2025", "N2026")}           # la Euroliga, sin cambios
+    # La ACB, con la misma regla (7-dic); la Euroliga, sin cambios.
+    assert bp.RECENT_SEASONS == {"NBA": ("N2025", "N2026"), "ACB": ("A2025", "A2026")}
+
+
+def test_corte_a_mitad_de_temporada_y_evaluacion_desde_ahi():
+    # ACB (7-dic): líneas de la primera mitad de una temporada; esa mitad no se evalúa.
+    games = _league(seasons=("E2024", "E2025"))
+    cut = bp.half_cutoff(games, "EUR", "E2025")
+    rounds = sorted({g["group"] for g in games if g["season"] == "E2025"},
+                    key=lambda r: int(r.rsplit("_", 1)[1]))
+    second = rounds[len(rounds) // 2:]
+    assert cut == min(g["date"] for g in games if g["group"] == second[0])
+    assert bp.half_cutoff(games, "EUR", "E2030") is None
+    hist = bp.History(games)
+    lines = bp.fixed_lines([g for g in games if g["season"] == "E2025" and g["date"] < cut])
+    from collections import Counter
+    full, half = Counter(), Counter()
+    rows_full = bp.backtest_rows(hist, "EUR", ["E2025"], lines, counts=full)
+    rows_half = bp.backtest_rows(hist, "EUR", ["E2025"], lines, counts=half, eval_from={"E2025": cut})
+    first_half = sum(1 for g in games if g["season"] == "E2025" and g["date"] < cut)
+    assert half["lineas_primera_mitad"] == first_half
+    assert 0 < half["evaluados"] < full["evaluados"]
+    # Las filas evaluadas de la segunda mitad son las mismas que sin corte (mismos residuos previos).
+    keys = {r[7] for r in rows_half["vs_liga"]}
+    assert all(r[7].split("_")[-1] >= cut for r in rows_half["vs_liga"])
+    assert [r for r in rows_full["vs_liga"] if r[7] in keys] == rows_half["vs_liga"]
+    assert bp.LINES_FIRST_HALF == {"ACB": "A2025"}
 
 
 def test_ficha_con_forma_de_mp_v1():

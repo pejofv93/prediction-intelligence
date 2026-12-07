@@ -44,8 +44,8 @@ logger = logging.getLogger(__name__)
 PREVIEWS_B = "match_previews_basket"
 GROUP = "basket"
 LEAGUE = "EUR"
-LEAGUE_NAMES = {"EUR": "Euroliga", "NBA": "NBA"}
-HISTORY_COLL = {"EUR": "eur_games", "NBA": "nba_games"}
+LEAGUE_NAMES = {"EUR": "Euroliga", "NBA": "NBA", "ACB": "ACB"}
+HISTORY_COLL = {"EUR": "eur_games", "NBA": "nba_games", "ACB": "hlb_games"}
 WINDOW_DAYS = 3
 BACKTEST_DOC = bp.metrics_doc_id(LEAGUE, "backtest")
 GRADES_B = "match_preview_grades_basket"
@@ -156,6 +156,33 @@ def _fetch_espn_boards(now: datetime, days: int) -> dict:
     return out
 
 
+def fixtures_from_hlb(docs: list[dict], now: datetime, days: int = WINDOW_DAYS) -> list[dict]:
+    """ACB: partidos de hlb_games sin terminar que empiezan entre ahora y now + days (el listado lo
+    refresca hlb-load-daily, cada 20 h como mucho). gamecode = id de Highlightly = id del doc."""
+    hi = now + timedelta(days=days)
+    out, seen = [], set()
+    for d in docs or []:
+        ko = _kickoff(d.get("kickoff_utc"))
+        mid = d.get("match_id")
+        if (d.get("finished") or ko is None or not now <= ko <= hi or mid is None or str(mid) in seen
+                or not d.get("home_code") or not d.get("away_code") or not d.get("season")):
+            continue
+        seen.add(str(mid))
+        out.append({"match_id": f"ACB_{d['season']}_{mid}", "div": "ACB", "league": "ACB",
+                    "league_name": LEAGUE_NAMES["ACB"], "season": d["season"], "gamecode": str(mid),
+                    "date": ko.date().isoformat(), "kickoff_utc": ko.isoformat(), "phase": None,
+                    "round": d.get("round"), "home_code": d["home_code"], "away_code": d["away_code"],
+                    "home_team": d.get("home_team") or d["home_code"],
+                    "away_team": d.get("away_team") or d["away_code"], "source": "highlightly_basketball"})
+    return sorted(out, key=lambda f: (f["kickoff_utc"], f["match_id"]))
+
+
+def result_doc_id(p: dict) -> str:
+    """Id del partido en el historial de su liga: hlb_games usa el id de Highlightly; eur_games y
+    nba_games, {temporada}_{gamecode}."""
+    return str(p["gamecode"]) if preview_league(p) == "ACB" else f"{p['season']}_{p['gamecode']}"
+
+
 def _fetch_feed(season: str) -> list[dict]:
     from collectors.basketball_collector import _fetch_eur_season_games
     return _fetch_eur_season_games(season)
@@ -210,6 +237,17 @@ async def run_basket_previews(dry_run: bool = True, now: Optional[datetime] = No
             summary.update(ok=False, errors=["scoreboard de ESPN vacío o caído: sin calendario"])
             return summary
         fxs = fixtures_from_espn(feed, now, days)
+    elif league == "ACB":
+        # Calendario e historial salen de la misma colección (hlb_games): una sola lectura.
+        from collectors.highlightly_basket import current_season, season_code as acb_code
+        season = acb_code(current_season(now.date()))
+        if feed is None:
+            feed = await asyncio.to_thread(_read_games, [bp.prev_season(season), season], HISTORY_COLL[league])
+            docs = feed if docs is None else docs
+        if not feed:
+            summary.update(ok=False, errors=["hlb_games vacío: sin calendario de la ACB"])
+            return summary
+        fxs = fixtures_from_hlb(feed, now, days)
     else:
         season = _eur_season_code(now)
         if feed is None:
@@ -378,7 +416,7 @@ async def run_basket_grade(dry_run: bool = True, now: Optional[datetime] = None,
         graded = _get_many(GRADES_B, [p["match_id"] for p in previews])
     pending = [p for p in previews if p["match_id"] not in graded]
     if results is None:
-        results = _get_many(coll, [f"{p['season']}_{p['gamecode']}" for p in pending])
+        results = _get_many(coll, [result_doc_id(p) for p in pending])
     docs: dict[str, dict] = {}
     counts: dict[str, int] = defaultdict(int)
     for p in pending:
@@ -388,7 +426,7 @@ async def run_basket_grade(dry_run: bool = True, now: Optional[datetime] = None,
                 "group": GROUP, "low_sample": bool(p.get("low_sample")), "preview_hash": p.get("hash"),
                 "preview_computed_at": p.get("computed_at"), "graded_at": now.isoformat()}
         why = validity(p)
-        raw = results.get(f"{p['season']}_{p['gamecode']}")
+        raw = results.get(result_doc_id(p))
         res = result_from_game(raw, p)
         if why:
             doc = {**base, "status": "anulada", "reason": why}

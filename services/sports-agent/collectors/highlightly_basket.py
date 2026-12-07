@@ -299,6 +299,10 @@ def _ingest(listing: list, league_id: int, season: int, store, dry_run: bool, ro
             new[str(x["match_id"])] = {**k, "finished": True, "pts_home": x["pts_home"],
                                        "pts_away": x["pts_away"], "state": x["state"],
                                        "state_raw": x["state_raw"]}
+        elif k and not x["finished"] and not k.get("finished") and x["kickoff_utc"] \
+                and x["kickoff_utc"] != k.get("kickoff_utc"):
+            # Aplazado o cambio de hora: las fichas de la ACB sacan el calendario de aquí.
+            new[str(x["match_id"])] = {**k, "date": x["date"], "kickoff_utc": x["kickoff_utc"]}
     row.update({"listed": len(listing), "finished": sum(1 for x in metas if x["finished"]),
                 "new": len(new), "all_finished": bool(metas) and all(x["finished"] for x in metas)})
     if not dry_run and new:
