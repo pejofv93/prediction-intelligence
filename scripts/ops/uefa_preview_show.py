@@ -17,7 +17,7 @@ import asyncio
 import json
 import os
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
@@ -83,6 +83,40 @@ def false_matches(previews: list[dict]) -> dict:
                 by_name.setdefault(p[f"{side}_team"], set()).add(hid)
     return {"equipos_emparejados": sum(1 for p in previews for s in ("home", "away") if p.get(f"{s}_resolved")),
             "nombres_con_dos_equipos_de_highlightly": sum(1 for v in by_name.values() if len(v) > 1)}
+
+
+def unmatched_candidates(uefa_docs: list[dict], league: list[dict], csv_by_div_day: dict, resolve,
+                         similarity, min_score: float = 0.75) -> list[dict]:
+    """Equipos europeos (ids de Highlightly) que no se emparejan, con su candidato en el CSV por
+    descarte: partidos de liga de Highlightly de ese id en los que el RIVAL sí se parece (≥ min_score)
+    a un lado de una fila del CSV del mismo día y división; el candidato es el otro lado de esa fila.
+    Solo para revisar a mano (alias fijos): no cambia el emparejado."""
+    names: dict = {}
+    euro: Counter = Counter()
+    for d in uefa_docs:
+        season = mc.season_of(d["date"][:10])
+        for side in ("home", "away"):
+            tid = d.get(f"{side}_team_id")
+            if tid is not None and resolve(tid, "", season) is None:
+                euro[tid] += 1
+                names[tid] = d.get(f"{side}_team") or names.get(tid)
+    votes: dict = defaultdict(Counter)
+    for m in league:
+        for side, other in (("home", "away"), ("away", "home")):
+            tid = m.get(f"{side}_team_id")
+            if tid not in euro:
+                continue
+            for r in csv_by_div_day.get((m.get("div"), m.get("date")), []):
+                if similarity(m.get(f"{other}_team") or "", r[other]) >= min_score:
+                    votes[tid][(r[side], m.get("div"))] += 1
+                    break
+    out = []
+    for tid, n in euro.most_common():
+        best = votes[tid].most_common(1)
+        (cand, div), v = best[0] if best else ((None, None), 0)
+        out.append({"id": tid, "hl": names.get(tid), "euro": n, "candidato": cand, "div": div, "votos": v,
+                    "total_votos": sum(votes[tid].values())})
+    return out
 
 
 def mp_parse(s: str) -> datetime:
@@ -215,6 +249,18 @@ def main() -> int:
              "\n---- Equipos que antes iban por nombre (o cambian de club con el id) ----"]
     lines += [f"  [{r['cat']}] {r['hl']} ({r['season']}): antes {r['antes']} → ahora {r['ahora'] or 'sin emparejar'}"
               for r in res["audit_detail"]]
+    # Sin emparejar (esta temporada y la anterior) con candidato en una liga con CSV, por descarte.
+    resolve_now = mu.make_resolver(ids, mu.team_divs_all(hist))
+    cands = unmatched_candidates(uefa_docs, league, csv_by_div_day, resolve_now, team_similarity)
+    with_cand = [c for c in cands if c["candidato"]]
+    print(f"Sin emparejar en {sorted(keep)}: {len(cands)} equipos · con candidato en una liga con CSV: "
+          f"{len(with_cand)}")
+    lines.append("\n---- Sin emparejar con candidato por descarte (id · Highlightly · partidos europeos · "
+                 "candidato CSV · div · votos/total) ----")
+    lines += [f"  {c['id']} · {c['hl']} · {c['euro']} · {c['candidato']} · {c['div']} · "
+              f"{c['votos']}/{c['total_votos']}" for c in with_cand]
+    lines.append(f"  (sin candidato: {len(cands) - len(with_cand)} equipos, de ligas sin CSV o sin partidos de "
+                 f"liga en Highlightly)")
     for p in previews:
         lines += ficha_text(p)
     if previews:

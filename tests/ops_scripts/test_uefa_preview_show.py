@@ -89,3 +89,20 @@ def test_emparejamiento_falso_en_la_ventana_se_detecta():
     q = {**p, "hl_home_id": 99, "away_team": "Roma", "hl_away_id": 3}
     assert sh.false_matches([p])["nombres_con_dos_equipos_de_highlightly"] == 0
     assert sh.false_matches([p, q]) == {"equipos_emparejados": 4, "nombres_con_dos_equipos_de_highlightly": 1}
+
+
+def test_candidato_por_descarte_para_los_sin_emparejar():
+    # 7-dic: «Paris Saint Germain» no se parece a «Paris SG», pero su rival sí se empareja.
+    from collectors.highlightly_players import team_similarity
+    docs = [{"date": "2026-12-08", "home_team_id": 77, "home_team": "Paris Saint Germain",
+             "away_team_id": 5, "away_team": "Aston Villa"}]
+    league = [{"div": "F1", "date": "2026-11-29", "home_team_id": 77, "home_team": "Paris Saint Germain",
+               "away_team_id": 9, "away_team": "Olympique Lyonnais"},
+              {"div": "F1", "date": "2026-12-05", "home_team_id": 12, "home_team": "Lens",
+               "away_team_id": 77, "away_team": "Paris Saint Germain"}]
+    csv = {("F1", "2026-11-29"): [{"home": "Paris SG", "away": "Lyon"}],
+           ("F1", "2026-12-05"): [{"home": "Lens", "away": "Paris SG"}]}
+    resolve = lambda tid, name, season: "Aston Villa" if tid == 5 else None   # noqa: E731
+    out = sh.unmatched_candidates(docs, league, csv, resolve, team_similarity)
+    assert [(c["id"], c["candidato"], c["div"]) for c in out] == [(77, "Paris SG", "F1")]
+    assert out[0]["votos"] >= 1 and out[0]["euro"] == 1
