@@ -219,3 +219,20 @@ def test_vacias_ya_guardadas_como_hechas_se_vuelven_a_pedir():
     for _ in range(3):
         _run(store, _client({2026: [_match(1, "2026-11-20")]}, stats=vacia), dry_run=False, seasons=[2026])
     assert store.data[hb.GAMES]["1"]["status"] == "empty" and store.data[hb.GAMES]["1"]["attempts"] == 3
+
+
+def test_partido_aplazado_actualiza_la_fecha_y_no_toca_los_terminados():
+    # 7-dic: las fichas de la ACB sacan el calendario de hlb_games; un aplazado cambia de fecha.
+    store = Store()
+    first = [_match(1, "2026-11-28", finished=False), _match(2, "2026-11-20")]
+    hb._ingest(first, 99, 2026, store, False, {})
+    moved = [_match(1, "2026-12-03", finished=False), {**_match(2, "2026-11-20"), "date": "2026-11-21T18:00:00Z"}]
+    row = {}
+    hb._ingest(moved, 99, 2026, store, False, row)
+    assert store.data[hb.GAMES]["1"]["kickoff_utc"] == "2026-12-03T18:00:00Z"
+    assert store.data[hb.GAMES]["1"]["date"] == "2026-12-03"
+    assert store.data[hb.GAMES]["2"]["date"] == "2026-11-20"           # el terminado, sin tocar
+    assert row["new"] == 1
+    row = {}
+    hb._ingest(moved, 99, 2026, store, False, row)                       # sin cambios: no reescribe
+    assert row["new"] == 0

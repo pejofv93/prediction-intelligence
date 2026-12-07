@@ -15,9 +15,9 @@ on:
         description: "Ventana en días (las fichas reales usan 3; más para ver jornadas que aún no entran)"
         default: "3"
       liga:
-        description: "EUR (Euroliga: eur_games + feed) · NBA (nba_games + scoreboard de ESPN; solo fase regular)"
+        description: "EUR (Euroliga: eur_games + feed) · NBA (nba_games + scoreboard de ESPN; solo fase regular) · ACB (hlb_games: historial y calendario)"
         type: choice
-        options: ["EUR", "NBA"]
+        options: ["EUR", "NBA", "ACB"]
         default: "EUR"
 
 permissions:
