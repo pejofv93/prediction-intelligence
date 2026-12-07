@@ -11,6 +11,13 @@ from analyzers import match_preview as mp
 from analyzers import match_preview_store as st
 from tests.test_match_preview import _league, _m
 
+
+@pytest.fixture(autouse=True)
+def _sin_jugadores(monkeypatch):
+    """_pp_load lee Firestore de verdad (hl_match_players, desde eb2214e): sin esto, un test que no
+    pasa labels_doc se queda colgado reintentando contra Firestore."""
+    monkeypatch.setattr(st, "_pp_load", lambda fx, now: (None, None, None, None))
+
 NOW = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
 
 
