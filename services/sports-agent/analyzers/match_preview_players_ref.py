@@ -14,8 +14,9 @@ Lectura (solo Firestore, 0 peticiones a Highlightly):
                     modelo y los nombres aparte, para no llenar la memoria del servicio)
   hl_uefa_match_players  la temporada en curso (alineaciones de Europa; puede no haber ninguna)
 
-REF_LIVE: interruptor de las pasadas programadas. Apagado hasta que el usuario vea la prueba sin
-escribir (scripts/ops/players_ref_show.py), que lo usa encendido.
+REF_LIVE: interruptor de las pasadas programadas. Encendido el 9-dic-2026 (decisión del usuario, tras
+la prueba sin escribir players-ref-show: 27 de 45 partidos de Europa con jugadores, 0 ⭐). Si la memoria
+de sports-agent se pasa en la primera pasada de Europa: se apaga (False) y se optimiza, sin subir memoria.
 """
 import asyncio
 import logging
@@ -26,7 +27,7 @@ from analyzers import player_preview as pp
 
 logger = logging.getLogger(__name__)
 
-REF_LIVE = False
+REF_LIVE = True
 PLAYERS = "hl_match_players"
 PLAYERS_EU = "hl_uefa_match_players"
 

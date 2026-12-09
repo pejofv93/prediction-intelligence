@@ -1,0 +1,53 @@
+# SOLO LECTURA (manual, sin cron): memoria de un servicio de Cloud Run por minuto (Cloud Monitoring) y
+# las horas de las pasadas de fichas de Europa y copas en sus logs (scripts/ops/cloudrun_memory.py).
+# Log: horas, porcentajes, MiB y recuentos. No escribe nada.
+name: run-memory
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Servicio de Cloud Run"
+        type: choice
+        options: [sports-agent, telegram-bot, polymarket-agent, dashboard]
+        default: sports-agent
+      hours:
+        description: "Horas hacia atrás (máx. 168)"
+        default: "24"
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Memoria por minuto y pasadas
+        env:
+          SERVICE: ${{ inputs.service }}
+          HOURS: ${{ inputs.hours }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "$HOURS" =~ ^[0-9]{1,3}$ ]] && [ "$HOURS" -le 168 ] || { echo "hours inválido"; exit 1; }
+          gcloud logging read \
+            "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"$SERVICE\" AND (textPayload:\"uefa_previews:\" OR textPayload:\"cup_previews:\" OR textPayload:\"jugadores (referencia):\" OR textPayload:\"Memory limit\")" \
+            --project prediction-intelligence --freshness "${HOURS}h" --limit 2000 \
+            --format 'json(timestamp,textPayload)' > logs.json 2> err.txt \
+            || { grep -oE "PERMISSION_DENIED" err.txt | head -1; echo "[]" > logs.json; }
+          TOKEN=$(gcloud auth print-access-token) PROJECT=prediction-intelligence LOGS_FILE=logs.json \
+            python scripts/ops/cloudrun_memory.py
+          rm -f logs.json err.txt

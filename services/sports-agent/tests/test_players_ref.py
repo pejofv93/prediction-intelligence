@@ -120,8 +120,7 @@ def test_load_and_build_lee_por_temporada_y_no_guarda_nombres_por_fila():
 def test_interruptor_y_fallo_sin_tumbar_las_fichas():
     fxs = [{"match_id": "m", "date": "2026-12-10", "hl_home_id": 1, "hl_away_id": 3}]
     s = {"errors": []}
-    assert pr.REF_LIVE is False
-    assert asyncio.run(pr.for_previews(fxs, NOW, None, lambda f, n: {"m": {}}, s, "t")) == {}   # apagado
+    assert asyncio.run(pr.for_previews(fxs, NOW, False, lambda f, n: {"m": {}}, s, "t")) == {}   # apagado
 
     def boom(f, n):
         raise RuntimeError("x")
@@ -149,10 +148,10 @@ def test_copa_con_jugadores_y_sin_ellos_el_hash_no_cambia():
     asyncio.run(ml.run_cup_previews(dry_run=True, now=CNOW, highlightly=False, state=state, matches=_league(),
                                     backtest=bt, existing={}, players=True, players_loader=loader, collect=a))
     asyncio.run(ml.run_cup_previews(dry_run=True, now=CNOW, highlightly=False, state=state, matches=_league(),
-                                    backtest=bt, existing={}, collect=b))
+                                    backtest=bt, existing={}, players=False, collect=b))
     assert seen == [{"match_id": "ES_2026-12-16_9", "date": "2026-12-16", "home_id": 1, "away_id": 2}]
     assert a["ES_2026-12-16_9"]["pp_players"]["home"][0]["name"] == "X"
-    assert "pp_players" not in b["ES_2026-12-16_9"]          # interruptor apagado: la ficha de siempre
+    assert "pp_players" not in b["ES_2026-12-16_9"]          # sin jugadores: la ficha de siempre (mismo hash)
 
 
 def test_europa_con_jugadores_y_web():
@@ -197,3 +196,7 @@ def test_fichas_de_liga_los_5_de_mas_remates_no_los_primeros_por_id():
     fx = {"div": "SP1", "home_team": "A", "away_team": "B"}
     data = _pp_players_data(hist, names, {("SP1", "A"): 1, ("SP1", "B"): 2}, {}, fx, "2627")
     assert [p["name"] for p in data["home"]] == [f"Jugador {i}" for i in (107, 106, 105, 104, 103)]
+
+
+def test_interruptor_encendido():
+    assert pr.REF_LIVE is True
