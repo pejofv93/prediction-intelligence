@@ -232,7 +232,8 @@ def _pp_pill(hist, names: dict, hl_of: dict, pp_labels: dict,
 
 def _pp_players_data(hist, names: dict, hl_of: dict, pp_labels: dict,
                      fixture: dict, season: str) -> Optional[dict]:
-    """Hasta _PP_MAX_PLAYERS jugadores por equipo con sus stats para la sección web.
+    """Hasta _PP_MAX_PLAYERS jugadores por equipo con sus stats para la sección web: los de más remates
+    esperados (como en Europa y copas; hasta el 9-dic eran los primeros por id de jugador).
     Incluye jugadores con muestra insuficiente (low_sample=True); el frontend los muestra sin ⭐."""
     from analyzers import player_preview as pp
     from analyzers.match_preview import LABEL_EDGE
@@ -246,7 +247,7 @@ def _pp_players_data(hist, names: dict, hl_of: dict, pp_labels: dict,
     result: dict = {}
     for tid, opp_id, side in ((hid, aid, "home"), (aid, hid, "away")):
         players = []
-        for pid in list(hist.candidates(tid))[:_PP_MAX_PLAYERS]:
+        for pid in hist.candidates(tid):
             pred = hist.predict(div, season, side, tid, opp_id, pid)
             if pred is None:
                 continue
@@ -264,11 +265,13 @@ def _pp_players_data(hist, names: dict, hl_of: dict, pp_labels: dict,
                               "p": round(probs[ml], 3),
                               "edge": pp_labels.get(mk) == LABEL_EDGE}
             if stats:
-                players.append({"name": names.get(pid, "?"),
+                shots = (pred["stats"].get("shots") or {}).get("lam", 0.0)
+                players.append((-shots, names.get(pid, "?"),
+                                {"name": names.get(pid, "?"),
                                  "last_date": pred.get("last_date"),
                                  "low_sample": bool(pred.get("low_sample")),
-                                 "stats": stats})
-        result[side] = players
+                                 "stats": stats}))
+        result[side] = [x[2] for x in sorted(players, key=lambda x: (x[0], x[1]))[:_PP_MAX_PLAYERS]]
 
     return result if (result.get("home") or result.get("away")) else None
 

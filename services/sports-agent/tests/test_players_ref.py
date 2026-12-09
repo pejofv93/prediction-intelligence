@@ -182,3 +182,18 @@ def test_equipo_sin_liga_esta_temporada_sale_sin_jugadores():
     assert hist.team_div[5] == "E0"
     data = pp.ref_players(hist, names, "2627", 5, 1, "2026-12-10")
     assert data["home"] == [] and "home_div" not in data and data["away"]
+
+
+def test_fichas_de_liga_los_5_de_mas_remates_no_los_primeros_por_id():
+    from analyzers.match_preview_store import _pp_players_data
+    # Equipo 1: 7 titulares; los de id más bajo (101-103) rematan poco, los altos (104-107) mucho.
+    def team(t):
+        return [_pl(t * 100 + k, "Forward" if k >= 4 else "Defender", True, 90, k, 0) for k in range(1, 8)]
+    docs = [_doc(f"x{r}", "SP1", (date(2026, 9, 1) + timedelta(days=7 * r)).isoformat(),
+                 *((1, 2) if r % 2 == 0 else (2, 1)), team(1 if r % 2 == 0 else 2), team(2 if r % 2 == 0 else 1))
+            for r in range(8)]
+    hist, names, _ = pr.build(docs, [], "2026-12-09")
+    assert len(hist.candidates(1)) == 7
+    fx = {"div": "SP1", "home_team": "A", "away_team": "B"}
+    data = _pp_players_data(hist, names, {("SP1", "A"): 1, ("SP1", "B"): 2}, {}, fx, "2627")
+    assert [p["name"] for p in data["home"]] == [f"Jugador {i}" for i in (107, 106, 105, 104, 103)]
