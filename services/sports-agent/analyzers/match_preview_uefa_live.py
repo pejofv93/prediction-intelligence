@@ -239,10 +239,14 @@ async def run_uefa_previews(dry_run: bool = True, now: Optional[datetime] = None
                             uefa_docs: Optional[list[dict]] = None, backtest: Optional[dict] = None,
                             live: Optional[dict] = None, existing: Optional[dict] = None, client=None,
                             read_hl_matches=None, lids: Optional[list] = None,
-                            collect: Optional[dict] = None) -> dict:
+                            collect: Optional[dict] = None, players: Optional[bool] = None,
+                            players_loader=None) -> dict:
     """Fichas de Europa de los próximos WINDOW_DAYS días. Los parámetros opcionales son para tests
     (None = leer de Firestore / football-data). collect: si se pasa, recibe {match_id: ficha} de
-    todas las fichas calculadas (la prueba sin escribir, scripts/ops/uefa_preview_show.py)."""
+    todas las fichas calculadas (la prueba sin escribir, scripts/ops/uefa_preview_show.py).
+    players: sección Jugadores solo referencia (None = interruptor match_preview_players_ref.REF_LIVE);
+    players_loader(fixtures, now) → {match_id: pp_players} (tests; None = leer Firestore). Se calcula
+    después de soltar el modelo de equipos, para no sumar memoria."""
     from collectors.highlightly_players import team_similarity
 
     now = now or datetime.now(timezone.utc)
@@ -301,13 +305,21 @@ async def run_uefa_previews(dry_run: bool = True, now: Optional[datetime] = None
         if existing is None:
             existing = _get_many(PREVIEWS_U, [fx["match_id"] for fx in fxs]) if fxs else {}
         labels = labels_for(backtest, live)
+        preds = []
         for fx in fxs:
             pred = mu.predict_uefa_match(engine, fx["comp"], season, fx["date"],
                                          fx["home_team"] if fx["home_resolved"] else None,
                                          fx["away_team"] if fx["away_resolved"] else None, labels=labels)
             for side in ("home", "away"):        # nombre de pantalla aunque no tenga datos de liga
                 pred["teams"][side]["team"] = fx[f"{side}_team"]
+            preds.append(pred)
+        del engine, hist, matches, uefa_docs     # memoria: el modelo de equipos ya no hace falta
+        from analyzers import match_preview_players_ref as pr
+        ppl = await pr.for_previews(fxs, now, players, players_loader, summary, "uefa_previews")
+        for fx, pred in zip(fxs, preds):
             content = uefa_preview_content(fx, pred, BACKTEST_DOC)
+            if ppl.get(fx["match_id"]):
+                content["pp_players"] = ppl[fx["match_id"]]
             if collect is not None:
                 collect[fx["match_id"]] = content
             action = decide(content, existing.get(fx["match_id"]), now)

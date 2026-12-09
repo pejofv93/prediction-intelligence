@@ -784,8 +784,9 @@ def web_match(p: dict) -> dict:
         "sample": {side: {"n_cur": t.get("n_cur"), "insufficient": bool(t.get("insufficient"))}
                    for side, t in teams.items()},
         "computed_at": p.get("computed_at"), "stats": stats,
-        # Jugadores (pp-v1): solo fútbol masculino en la web privada (términos Highlightly).
-        **(_pp_web_players(p) if not basket and p.get("group") not in ("cups", "women", "uefa") else {}),
+        # Jugadores (pp-v1): solo fútbol masculino en la web privada (términos Highlightly). En Europa y
+        # copas, solo referencia (sin ⭐: edge siempre False desde match_preview_players_ref).
+        **(_pp_web_players(p) if not basket and p.get("group") != "women" else {}),
     }
 
 

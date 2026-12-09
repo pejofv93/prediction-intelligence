@@ -31,6 +31,13 @@ Trabajos (job):
   uefa         Europa (UEFA_SEASONS, ids del sondeo): TODOS los partidos (previas, fase principal,
                playoff y eliminatorias), sin filtrar a los equipos de las 8 ligas → /statistics.
                Sin ids en UEFA_SEASONS falla con un error claro (no pide nada).
+  uefa_players box score (jugadores) de los partidos de Europa YA guardados en hl_team_stats (grupo
+               uefa, terminados), del más reciente al más antiguo → hl_uefa_match_players (colección
+               aparte: no entra en el backtest de jugadores de liga). 1 petición por partido, sin
+               listados. Deja libre HL_LOAD_RESERVE como las demás cargas. Un box score vacío o con
+               error se reintenta hasta HL_MAX_ATTEMPTS (intentos en hl_load_state/uefa_players_failed).
+               dry_run: recuento de pendientes por competición y temporada (las peticiones que harían falta).
+               Para la sección Jugadores (solo referencia) de las fichas de Europa (9-dic-2026).
   league_ids   mapa de ids de equipo para Europa: busca en /leagues las ligas con CSV de fuera de
                las 8 (B1, T1, G1, SC0, E1, I2, F2, D2) y lista por temporada esas (2020/21 a la
                actual) y las 8 de 2020/21 a 2023/24 → hl_league_listing. Sin estadísticas. dry_run:
@@ -85,6 +92,9 @@ HL_MAINT_DAILY = 50             # mantenimiento: tope propio al día (de las 100
 HL_MAINT_MAX_DAYS = 3           # mantenimiento: días que recupera como mucho si no corrió
 
 TEAM_STATS, MATCHES, PLAYERS, STATE = "hl_team_stats", "hl_matches", "hl_match_players", "hl_load_state"
+UEFA_PLAYERS = "hl_uefa_match_players"    # box score de Europa (job uefa_players)
+UEFA_PLAYERS_FAILED = "uefa_players_failed"     # hl_load_state: {match_id: intentos fallidos}
+UEFA_PLAYERS_CHUNK = 300                        # box scores pedidos y guardados por tanda
 CUP_PREVIEWS = "match_previews_cups"     # fichas de copa: el mantenimiento gradúa las suyas
 CUP_GRADE_LOOKBACK_DAYS = 14             # = GRADE_LOOKBACK_DAYS de match_preview_store
 
@@ -355,6 +365,10 @@ class FirestoreStore:
              .where(filter=FieldFilter("kickoff_utc", "<=", hi)))
         return [s.to_dict() for s in q.stream()]
 
+    def group_docs(self, coll: str, group: str) -> list[dict]:
+        from shared.firestore_client import iter_all
+        return [d.to_dict() or {} for d in iter_all(coll, where=("group", "==", group))]
+
     def by_league_season(self, coll: str, league_id: int, season) -> list[dict]:
         from google.cloud.firestore_v1.base_query import FieldFilter
         from shared.firestore_client import col
@@ -477,6 +491,8 @@ async def run_hl_load(job: str, dry_run: bool = True, max_requests: int = HL_LOA
             await _league_ids(dry_run, now, api_key, quota, store, client, budget, summary)
         elif job == "players_v2":
             await _players_v2(dry_run, api_key, quota, store, client, budget, summary)
+        elif job == "uefa_players":
+            await _uefa_players(dry_run, api_key, quota, store, client, budget, summary)
         else:
             await _load(job, dry_run, leagues, now, api_key, quota, store, client, budget, summary)
     except hp.HighlightlyBudgetExhausted:
@@ -877,6 +893,87 @@ async def _players_v2(dry_run, api_key, quota, store, client, budget, summary):
         store.put(MATCHES, upd)
     summary["fetched"] = counts
     summary["pending_after"] = len(pend) - len(already) - counts["done"]
+
+
+def _fdco_of(day: str) -> str:
+    """'2026-12-09' → '2627' (de julio en adelante, la temporada siguiente)."""
+    y, m = int(day[:4]), int(day[5:7])
+    end = y + 1 if m >= 7 else y
+    return f"{(end - 1) % 100:02d}{end % 100:02d}"
+
+
+def uefa_box_pending(docs: list[dict], failed: dict) -> list[dict]:
+    """Partidos de Europa terminados con los dos ids, sin agotar intentos, del más reciente al más
+    antiguo (los que ya tienen box score se quitan aparte, mirando hl_uefa_match_players)."""
+    ok = [d for d in docs if d.get("finished") and d.get("match_id") is not None and d.get("date")
+          and d.get("comp") in UEFA_COMPS and d.get("home_team_id") is not None and d.get("away_team_id") is not None
+          and int(failed.get(str(d["match_id"]), 0)) < hp.HL_MAX_ATTEMPTS]
+    ok.sort(key=lambda d: (d.get("date") or "", str(d["match_id"])), reverse=True)
+    return ok
+
+
+def uefa_box_meta(d: dict) -> dict:
+    """Doc de hl_team_stats (grupo uefa) → meta de parse_box_score; div = competición."""
+    day = str(d["date"])[:10]
+    return {"match_id": d["match_id"], "div": d["comp"], "season": _fdco_of(day), "date": day,
+            "home_team": d.get("home_team") or "", "away_team": d.get("away_team") or "",
+            "home_team_id": d["home_team_id"], "away_team_id": d["away_team_id"]}
+
+
+async def _uefa_players(dry_run, api_key, quota, store, client, budget, summary):
+    docs = store.group_docs(TEAM_STATS, "uefa")
+    failed = dict((store.get(STATE, UEFA_PLAYERS_FAILED) or {}).get("attempts") or {})
+    cand = uefa_box_pending(docs, failed)
+    have: set = set()
+    for k in range(0, len(cand), 300):
+        have |= set(store.existing(UEFA_PLAYERS, [d["match_id"] for d in cand[k:k + 300]]))
+    pend = [d for d in cand if str(d["match_id"]) not in have]
+    by = Counter(f"{d['comp']} {_fdco_of(str(d['date'])[:10])}" for d in pend)
+    summary.update(uefa_saved=len(docs), already_done=len(have), pending_detail=len(pend),
+                   pending_by_comp_season=dict(sorted(by.items())),
+                   failed_out=sum(1 for v in failed.values() if int(v) >= hp.HL_MAX_ATTEMPTS))
+    if dry_run:
+        summary["would_fetch"] = min(len(pend), budget.left)
+        return
+    sem = asyncio.Semaphore(HL_LOAD_CONCURRENCY)
+    counts = {"done": 0, "empty": 0, "error": 0}
+    out: dict = {}
+
+    async def one(d):
+        async with sem:
+            if not budget.take():
+                return
+            meta = uefa_box_meta(d)
+            raw = await hp.hl_get(client, api_key, f"/box-score/{d['match_id']}", quota=quota)
+            parsed = hp.parse_box_score(raw, meta) if raw is not None else None
+            if parsed is None:
+                n = int(failed.get(str(d["match_id"]), 0)) + 1
+                failed[str(d["match_id"])] = n
+                counts["empty" if n >= hp.HL_MAX_ATTEMPTS else "error"] += 1
+                return
+            counts["done"] += 1
+            out[str(d["match_id"])] = {**parsed, "comp": d["comp"], "round": d.get("round"),
+                                       "league_id": d.get("league_id")}
+
+    # Por tandas: cada una se guarda antes de la siguiente (memoria acotada; lo pedido no se pierde si
+    # la pasada se corta o se acaba la cuota a mitad).
+    picks, errs = pend[:budget.left], []
+    for k in range(0, len(picks), UEFA_PLAYERS_CHUNK):
+        res = await asyncio.gather(*(one(d) for d in picks[k:k + UEFA_PLAYERS_CHUNK]), return_exceptions=True)
+        errs += [e for e in res if isinstance(e, Exception)]
+        if out:
+            store.put(UEFA_PLAYERS, out)
+            out.clear()
+        if errs:
+            break
+    store.put(STATE, {UEFA_PLAYERS_FAILED: {"attempts": failed}})
+    summary["fetched"] = counts
+    if any(isinstance(e, hp.HighlightlyBudgetExhausted) for e in errs):
+        summary["errors"].append("cuota de Highlightly agotada (429 o contador)")
+    other = [e for e in errs if not isinstance(e, hp.HighlightlyBudgetExhausted)]
+    if other:
+        raise other[0]
+    summary["pending_after"] = len(pend) - counts["done"]
 
 
 async def _fetch_details(job, picks, api_key, quota, store, client, budget, summary):

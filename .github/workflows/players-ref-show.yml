@@ -1,0 +1,77 @@
+# Prueba SIN ESCRIBIR de la sección Jugadores (solo referencia, sin ⭐ ni píldora) en las fichas de
+# Europa y de copa (scripts/ops/players_ref_show.py). Lee hl_team_stats, match_previews_state,
+# match_previews_cups, hl_match_players y hl_uefa_match_players. 0 escrituras, 0 peticiones a
+# Highlightly. Log: solo recuentos y memoria. Las secciones salen en un artefacto cifrado con la clave
+# pública que se pasa (RSA OAEP + AES-256), retenido 1 día. Manual.
+name: players-ref-show
+
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey_b64:
+        description: "Clave pública RSA (PEM en base64, una línea)"
+        required: true
+      desde:
+        description: "Fecha AAAA-MM-DD desde la que mirar (vacío = ahora)"
+        default: ""
+      dias:
+        description: "Días de la ventana (las pasadas usan 3)"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  show:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Jugadores sin escribir
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          OUT_FILE: ${{ runner.temp }}/jugadores.txt
+          DIAS: ${{ inputs.dias }}
+          DESDE: ${{ inputs.desde }}
+        run: |
+          [[ "$DIAS" =~ ^[0-9]{1,2}$ ]] || { echo "dias inválido"; exit 1; }
+          [[ -z "$DESDE" || "$DESDE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "desde inválido"; exit 1; }
+          python scripts/ops/players_ref_show.py
+
+      - name: Cifrar
+        if: ${{ always() }}
+        env:
+          PUBKEY_B64: ${{ inputs.pubkey_b64 }}
+        run: |
+          [ -f "$RUNNER_TEMP/jugadores.txt" ] || { echo "sin fichero"; exit 0; }
+          mkdir -p enc
+          echo "$PUBKEY_B64" | base64 -d > "$RUNNER_TEMP/pub.pem"
+          openssl rand -hex 32 > "$RUNNER_TEMP/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/jugadores.txt" \
+            -out enc/jugadores.txt.enc -pass file:"$RUNNER_TEMP/k"
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" \
+            -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out enc/k.enc
+          shred -u "$RUNNER_TEMP/jugadores.txt" "$RUNNER_TEMP/k"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: jugadores-ref-enc
+          path: enc/
+          retention-days: 1
+          if-no-files-found: ignore

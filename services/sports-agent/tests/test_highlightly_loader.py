@@ -792,3 +792,81 @@ def test_listado_con_repetidos_no_se_da_por_listado(monkeypatch):
     out = _run("uefa", _Client(routes={(9001, 2026): dup}), store)
     assert out["comps"][0]["duplicados"] == 1
     assert "uefa_9001_2026" not in store.c.get(L.STATE, {})                      # se relista la próxima vez
+
+
+# ── uefa_players: box score de los partidos de Europa ya guardados ──────────────
+
+class _UefaBoxStore(_Store):
+    def group_docs(self, coll, group):
+        return [d for d in self.c.get(coll, {}).values() if d.get("group") == group]
+
+
+def _box(hid, home, aid, away):
+    def side(tid, name, base):
+        return {"team": {"id": tid, "name": name},
+                "players": [{"id": base + 1, "name": f"J{base + 1}", "position": "Forward", "isSubstitute": False,
+                             "minutesPlayed": 90, "statistics": {"shotsTotal": 3, "shotsOnTarget": 1}}]}
+    return [side(aid, away, aid * 10), side(hid, home, hid * 10)]
+
+
+def _uefa_store():
+    st = _UefaBoxStore()
+    docs = {}
+    for i, (comp, day, fin) in enumerate([("CL", "2026-11-25", True), ("EL", "2026-11-27", True),
+                                          ("ECL", "2025-03-13", True), ("CL", "2026-12-09", False)]):
+        mid = 500 + i
+        docs[str(mid)] = {"match_id": mid, "group": "uefa", "comp": comp, "round": "R", "league_id": 2486,
+                          "date": day, "finished": fin, "home_team": f"H{i}", "away_team": f"A{i}",
+                          "home_team_id": 10 + i, "away_team_id": 20 + i, "status": "done"}
+    docs["600"] = {"match_id": 600, "group": "cups", "finished": True, "date": "2026-11-01"}
+    st.c[L.TEAM_STATS] = docs
+    st.c[L.UEFA_PLAYERS] = {"502": {"match_id": 502}}       # ya cargado: no se repide
+    return st
+
+
+def test_uefa_players_dry_run_cuenta_por_competicion_y_temporada():
+    st = _uefa_store()
+    client = _Client()
+    out = _run("uefa_players", client, st, dry_run=True)
+    assert out["ok"], out["errors"]
+    assert out["requests"] == 0 and client.calls == [] and st.writes == 0
+    assert out["uefa_saved"] == 4 and out["already_done"] == 1 and out["pending_detail"] == 2
+    assert out["pending_by_comp_season"] == {"CL 2627": 1, "EL 2627": 1} and out["would_fetch"] == 2
+
+
+def test_uefa_players_carga_reintentos_y_coleccion_aparte():
+    st = _uefa_store()
+    client = _Client(boxes={500: _box(10, "H0", 20, "A0")})      # 501 sale vacío
+    out = _run("uefa_players", client, st)
+    assert out["ok"], out["errors"]
+    assert out["requests"] == 2 and out["fetched"] == {"done": 1, "empty": 0, "error": 1}
+    doc = st.c[L.UEFA_PLAYERS]["500"]
+    assert doc["div"] == "CL" and doc["season"] == "2627" and doc["comp"] == "CL" and doc["round"] == "R"
+    assert [t["side"] for t in doc["teams"]] == ["home", "away"] and doc["teams"][0]["team_id"] == 10
+    assert L.PLAYERS not in st.c                                  # hl_match_players (ligas) no se toca
+    assert st.c[L.STATE][L.UEFA_PLAYERS_FAILED]["attempts"] == {"501": 1}
+    # Siguiente pasada: solo el vacío, hasta agotar intentos; después no se pide más.
+    for _ in range(2):
+        _run("uefa_players", _Client(), st)
+    assert st.c[L.STATE][L.UEFA_PLAYERS_FAILED]["attempts"] == {"501": 3}
+    c = _Client()
+    out = _run("uefa_players", c, st)
+    assert c.calls == [] and out["pending_detail"] == 0 and out["failed_out"] == 1
+
+
+def test_uefa_players_respeta_el_tope_de_la_pasada():
+    st = _uefa_store()
+    out = _run("uefa_players", _Client(boxes={500: _box(10, "H0", 20, "A0"), 501: _box(11, "H1", 21, "A1")}),
+               st, max_requests=1)
+    assert out["requests"] == 1 and out["pending_after"] == 1
+    assert list(st.c[L.UEFA_PLAYERS]) == ["502", "501"]          # el más reciente primero (EL 27-nov)
+
+
+def test_uefa_players_guarda_por_tandas(monkeypatch):
+    monkeypatch.setattr(L, "UEFA_PLAYERS_CHUNK", 1)
+    st = _uefa_store()
+    puts = []
+    orig = st.put
+    st.put = lambda coll, docs: (puts.append((coll, len(docs))), orig(coll, docs))
+    _run("uefa_players", _Client(boxes={500: _box(10, "H0", 20, "A0"), 501: _box(11, "H1", 21, "A1")}), st)
+    assert [p for p in puts if p[0] == L.UEFA_PLAYERS] == [(L.UEFA_PLAYERS, 1), (L.UEFA_PLAYERS, 1)]

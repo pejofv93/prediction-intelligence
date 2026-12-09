@@ -465,7 +465,10 @@ function playerSection(m) {
   return el("section", { class: "pp-section", "aria-label": "Jugadores" },
     el("div", { class: "pp-head" },
       el("h2", { text: "Jugadores" }),
-      el("span", { class: "muted", text: "⭐ = ventaja medida en backtest · % de más de la línea · λ y línea al pasar el cursor" })),
+      el("span", { class: "muted", text: (isCup(m) || isUefa(m))
+        ? "Solo referencia, sin ⭐ (sin medir en Europa ni en copas) · cada jugador con su liga y el rival con la suya · " +
+          "quién juega sale de sus últimos partidos: en copa puede haber rotaciones · % de más de la línea"
+        : "⭐ = ventaja medida en backtest · % de más de la línea · λ y línea al pasar el cursor" })),
     el("div", { class: "pp-teams" }, ...[home, away].filter(Boolean)));
 }
 

@@ -23,6 +23,13 @@ Referencias del backtest (las dos de la regla): la media por partido del propio 
 historial) y la media por partido de su posición en la liga (titulares).
 Remates fuera = totales − a puerta (la misma definición en todos los partidos; el campo propio de
 Highlightly solo está en los docs con fields_version 2). Asistencias: solo docs con fields_version 2.
+
+Europa y copas (9-dic-2026, decisión del usuario: SOLO referencia, sin ⭐ ni píldora de jugador):
+ref_players. Cada equipo con su liga (la de su último partido de liga en el historial, por id de
+Highlightly) y el rival con la suya: el factor del rival es lo que concede en SU liga frente a la media
+de SU liga. Casa/fuera y posición: los de la liga del jugador. Quién juega: la misma regla, pero con los
+últimos partidos del equipo contando liga y Europa (alineaciones de Europa si están cargadas): así una
+rotación reciente en Europa cuenta. Sin alineaciones de Europa, la regla de liga.
 """
 import math
 from collections import defaultdict, deque
@@ -119,7 +126,9 @@ class History:
         self.player_last = defaultdict(lambda: deque(maxlen=MIN_LAST))    # (fecha, minutos, equipo)
         self.player_pos = {}
         self.team_last = defaultdict(lambda: deque(maxlen=PLAYS_LAST_N))  # {pid: titular}
+        self.team_last_dates = defaultdict(lambda: deque(maxlen=PLAYS_LAST_N))   # fechas de team_last
         self.team_last_date = {}
+        self.team_div = {}                                                   # liga del último partido
         self.conc = defaultdict(lambda: defaultdict(lambda: {"n": _acc(), "sum": _acc()}))  # equipo→temp
         self.league = defaultdict(lambda: {"n": _acc(), "sum": _acc(), "home": _acc(), "nh": _acc(),
                                            "away": _acc(), "na": _acc()})                    # (div, temp)
@@ -142,7 +151,9 @@ class History:
                 c["sum"][s] += v
                 c["n"][s] += 1
             self.team_last[t["team_id"]].append({p["pid"]: p["start"] for p in t["players"]})
+            self.team_last_dates[t["team_id"]].append(g["date"])
             self.team_last_date[t["team_id"]] = g["date"]
+            self.team_div[t["team_id"]] = g["div"]
             for p in t["players"]:
                 acc = self.player[p["pid"]][g["season"]]
                 acc["n"] += 1
@@ -191,8 +202,11 @@ class History:
     def _two(self, d: dict, season: str):
         return [d[s] for s in (season, prev_season(season)) if s in d]
 
-    def predict(self, div: str, season: str, side: str, team_id, opp_id, pid) -> Optional[dict]:
-        """{estadística: {lam, ref_player, ref_pos}} + muestra, o None si no hay con qué."""
+    def predict(self, div: str, season: str, side: str, team_id, opp_id, pid,
+                opp_div: Optional[str] = None) -> Optional[dict]:
+        """{estadística: {lam, ref_player, ref_pos}} + muestra, o None si no hay con qué.
+        opp_div: liga del rival si es otra (Europa, copas): su factor se mide frente a la media de SU
+        liga. None = la misma liga (fichas de liga y backtest, sin cambios)."""
         pos = self.player_pos.get(pid)
         if pos not in POSITIONS:
             return None
@@ -206,6 +220,8 @@ class History:
         lgs = [self.league[(div, s)] for s in (season, prev_season(season)) if (div, s) in self.league]
         poss = [self.pos[(div, s, pos)] for s in (season, prev_season(season)) if (div, s, pos) in self.pos]
         concs = self._two(self.conc[opp_id], season)
+        olgs = lgs if opp_div in (None, div) else [
+            self.league[(opp_div, s)] for s in (season, prev_season(season)) if (opp_div, s) in self.league]
         out = {"low_sample": n_apps < MIN_APPS, "n_apps": n_apps, "exp_min": round(exp_min, 1),
                "last_date": last[-1][0], "pos": pos, "stats": {}}
         for s in STATS:
@@ -224,7 +240,9 @@ class History:
             lmean = sum(l["sum"][s] for l in lgs) / ln
             cn = sum(c["n"][s] for c in concs)
             csum = sum(c["sum"][s] for c in concs)
-            opp = ((csum + OPP_K * lmean) / (cn + OPP_K)) / lmean if lmean > 0 else 1.0
+            on = sum(l["n"][s] for l in olgs)
+            omean = sum(l["sum"][s] for l in olgs) / on if on else 0.0
+            opp = ((csum + OPP_K * omean) / (cn + OPP_K)) / omean if omean > 0 else 1.0
             sh = sum(l[side][s] for l in lgs)
             shn = sum(l["nh" if side == "home" else "na"][s] for l in lgs)
             side_f = (sh / shn) / lmean if shn and lmean > 0 else 1.0
@@ -237,6 +255,102 @@ class History:
 def main_line(probs: dict) -> Optional[float]:
     """Línea principal: la de P(más) más cercana al 50 %."""
     return min(probs, key=lambda ln: (abs(probs[ln] - 0.5), ln)) if probs else None
+
+
+# ── Europa y copas: solo referencia (sin ⭐ ni píldora) ──────────────────────────
+
+REF_MAX_PLAYERS = 5
+
+
+def season_code(date_iso: str) -> str:
+    """'2026-12-09' → '2627' (de julio en adelante, la temporada siguiente)."""
+    y, m = int(date_iso[:4]), int(date_iso[5:7])
+    end = y + 1 if m >= 7 else y
+    return f"{(end - 1) % 100:02d}{end % 100:02d}"
+
+
+def lineups_from_docs(docs: Iterable[dict]) -> dict:
+    """Box scores de Europa (hl_uefa_match_players) → {team_id: [(fecha, {pid: titular})]} por fecha.
+    Solo se usan para la regla de «juega» (las estadísticas de Europa no entran en los ritmos)."""
+    out: dict = defaultdict(list)
+    for d in docs:
+        day = str(d.get("date") or "")[:10]
+        if not day:
+            continue
+        for t in d.get("teams") or []:
+            if t.get("team_id") is None:
+                continue
+            lu = {p["player_id"]: not p.get("is_substitute") for p in t.get("players") or []
+                  if p.get("player_id") and int(p.get("minutes") or 0) > 0}
+            if lu:
+                out[t["team_id"]].append((day, lu))
+    for v in out.values():
+        v.sort(key=lambda x: x[0])
+    return dict(out)
+
+
+def ref_candidates(hist: History, team_id, extra: Iterable[tuple] = (), before: Optional[str] = None) -> list:
+    """Como History.candidates, pero con los últimos PLAYS_LAST_N partidos del equipo contando liga y
+    `extra` [(fecha, {pid: titular})] (Europa) anteriores a `before`: titular en al menos 2 y jugó en
+    el último. Sin `extra`, el mismo resultado que candidates."""
+    extra = [(d, lu) for d, lu in extra if before is None or d < before]
+    if not extra:
+        return hist.candidates(team_id)
+    league = list(zip(hist.team_last_dates.get(team_id) or [], hist.team_last.get(team_id) or []))
+    last = [lu for _, lu in sorted(league + extra, key=lambda x: x[0])[-PLAYS_LAST_N:]]
+    if len(last) < PLAYS_LAST_N:
+        return []
+    pids = {pid for m in last for pid in m}
+    return sorted(pid for pid in pids
+                  if hist.player_pos.get(pid) in POSITIONS and pid in last[-1]
+                  and sum(1 for m in last if m.get(pid)) >= PLAYS_MIN_STARTS
+                  and hist.same_team(pid, team_id))
+
+
+def ref_players(hist: History, names: dict, season: str, home_id, away_id, date_iso: str,
+                extra: Optional[dict] = None, max_players: int = REF_MAX_PLAYERS) -> Optional[dict]:
+    """Sección Jugadores de una ficha de Europa o de copa, SOLO referencia (edge siempre False).
+    Cada equipo con su liga (hist.team_div) y el rival con la suya. Hasta max_players por equipo, los
+    de más remates esperados. Mismo formato que las fichas de liga (pp_players) + "div" por lado.
+    None si ningún equipo tiene jugadores (p. ej. los dos de ligas sin box score). Un equipo sin
+    partido de liga esta temporada sale sin jugadores."""
+    extra = extra or {}
+    out: dict = {"home": [], "away": []}
+    for side, tid, oid in (("home", home_id, away_id), ("away", away_id, home_id)):
+        div = hist.team_div.get(tid)
+        # Su último partido de liga tiene que ser de esta temporada: un equipo que bajó a una liga sin
+        # box score saldría con la plantilla y la liga de la temporada pasada.
+        if div is None or season_code(hist.team_last_date.get(tid) or "1900-01-01") != season:
+            continue
+        odiv = hist.team_div.get(oid)
+        rows = []
+        for pid in ref_candidates(hist, tid, extra.get(tid) or (), before=date_iso):
+            pred = hist.predict(div, season, side, tid, oid, pid, opp_div=odiv or "?")
+            if pred is None:
+                continue
+            stats: dict = {}
+            for mk, (s, lines) in MARKETS.items():
+                sp = pred["stats"].get(s)
+                if sp is None:
+                    continue
+                probs = {ln: poisson_over(sp["lam"], ln) for ln in lines}
+                ml = main_line(probs)
+                if ml is None:
+                    continue
+                stats[mk] = {"lam": round(sp["lam"], 2), "line": ml, "p": round(probs[ml], 3), "edge": False}
+            if not stats:
+                continue
+            last = pred.get("last_date")
+            for d, lu in extra.get(tid) or ():
+                if d < date_iso and pid in lu and (last is None or d > last):
+                    last = d
+            shots = (pred["stats"].get("shots") or {}).get("lam", 0.0)
+            rows.append((-shots, names.get(pid, "?"), {"name": names.get(pid, "?"), "last_date": last,
+                                                        "low_sample": bool(pred.get("low_sample")),
+                                                        "stats": stats}))
+        out[side] = [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))[:max_players]]
+        out[f"{side}_div"] = div
+    return out if (out["home"] or out["away"]) else None
 
 
 def backtest_rows(games: list[dict]) -> tuple[list[tuple], list[tuple], dict]:

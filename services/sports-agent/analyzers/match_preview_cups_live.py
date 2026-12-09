@@ -225,9 +225,13 @@ def cup_preview_content(fx: dict, pred: dict, labels_source: Optional[str]) -> d
 async def run_cup_previews(dry_run: bool = True, now: Optional[datetime] = None, highlightly: bool = True,
                            state: Optional[dict] = None, matches: Optional[list[dict]] = None,
                            backtest: Optional[dict] = None, existing: Optional[dict] = None,
-                           client=None, read_hl_matches=None, live: Optional[dict] = None) -> dict:
+                           client=None, read_hl_matches=None, live: Optional[dict] = None,
+                           players: Optional[bool] = None, players_loader=None,
+                           collect: Optional[dict] = None) -> dict:
     """Fichas de copa de los próximos WINDOW_DAYS días. state/matches/backtest/existing/client/live:
-    tests (live solo se lee de Firestore si tampoco se pasa backtest)."""
+    tests (live solo se lee de Firestore si tampoco se pasa backtest). players/players_loader: sección
+    Jugadores solo referencia, como en Europa (match_preview_players_ref.for_previews). collect: recibe
+    {match_id: ficha} (prueba sin escribir)."""
     from collectors.highlightly_players import team_similarity
 
     now = now or datetime.now(timezone.utc)
@@ -274,7 +278,7 @@ async def run_cup_previews(dry_run: bool = True, now: Optional[datetime] = None,
     todo = [f for f in new_state["fixtures"] if now <= _parse(f["kickoff_utc"])]
     counts: dict[str, int] = defaultdict(int)
     by_cup: dict = defaultdict(lambda: defaultdict(int))
-    fxs = []
+    fxs, hl_ids = [], {}
     for f in todo:
         cup = CUP_NAMES.get(f["cup"], str(f["cup"]))
         fx, why = cup_fixture(f, tdiv, season, team_similarity, ids)
@@ -283,13 +287,23 @@ async def run_cup_previews(dry_run: bool = True, now: Optional[datetime] = None,
             by_cup[cup]["sin ficha"] += 1
             continue
         fxs.append(fx)
+        hl_ids[fx["match_id"]] = (f["hl_home_id"], f["hl_away_id"])
     if existing is None:
         existing = _get_many(PREVIEWS_C, [fx["match_id"] for fx in fxs]) if fxs else {}
     to_write: dict[str, dict] = {}
-    for fx in fxs:
-        pred = mp.predict_match(hist, fx["div"], season, fx["date"], fx["home_team"], fx["away_team"],
-                                labels=labels_for(backtest, fx["div"], live))
+    preds = [mp.predict_match(hist, fx["div"], season, fx["date"], fx["home_team"], fx["away_team"],
+                              labels=labels_for(backtest, fx["div"], live)) for fx in fxs]
+    del hist, matches          # memoria: el modelo de equipos ya no hace falta
+    from analyzers import match_preview_players_ref as pr
+    ppl = await pr.for_previews([{**fx, "hl_home_id": hl_ids[fx["match_id"]][0],
+                               "hl_away_id": hl_ids[fx["match_id"]][1]} for fx in fxs],
+                             now, players, players_loader, summary, "cup_previews")
+    for fx, pred in zip(fxs, preds):
         content = cup_preview_content(fx, pred, BACKTEST_DOC)
+        if ppl.get(fx["match_id"]):
+            content["pp_players"] = ppl[fx["match_id"]]
+        if collect is not None:
+            collect[fx["match_id"]] = content
         action = decide(content, existing.get(fx["match_id"]), now)
         counts[action] += 1
         by_cup[fx["cup"]][action] += 1
