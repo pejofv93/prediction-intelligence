@@ -35,7 +35,8 @@ Trabajos (job):
                uefa, terminados), del más reciente al más antiguo → hl_uefa_match_players (colección
                aparte: no entra en el backtest de jugadores de liga). 1 petición por partido, sin
                listados. Deja libre HL_LOAD_RESERVE como las demás cargas. Un box score vacío o con
-               error se reintenta hasta HL_MAX_ATTEMPTS (intentos en hl_load_state/uefa_players_failed).
+               error NO se reintenta (UEFA_PLAYERS_MAX_ATTEMPTS = 1: las previas no lo tienen);
+               intentos en hl_load_state/uefa_players_failed.
                dry_run: recuento de pendientes por competición y temporada (las peticiones que harían falta).
                Para la sección Jugadores (solo referencia) de las fichas de Europa (9-dic-2026).
   league_ids   mapa de ids de equipo para Europa: busca en /leagues las ligas con CSV de fuera de
@@ -95,6 +96,10 @@ TEAM_STATS, MATCHES, PLAYERS, STATE = "hl_team_stats", "hl_matches", "hl_match_p
 UEFA_PLAYERS = "hl_uefa_match_players"    # box score de Europa (job uefa_players)
 UEFA_PLAYERS_FAILED = "uefa_players_failed"     # hl_load_state: {match_id: intentos fallidos}
 UEFA_PLAYERS_CHUNK = 300                        # box scores pedidos y guardados por tanda
+# Un solo intento por partido (9-dic): en la 1.ª pasada, 974 de 3.000 salieron sin box score, repartidos
+# como las rondas previas (≈40-65 CL, ≈80 EL, ≈180-210 ECL por temporada): falta fija, no un fallo
+# pasajero. Reintentar costaría ~3.600 peticiones más sin datos.
+UEFA_PLAYERS_MAX_ATTEMPTS = 1
 CUP_PREVIEWS = "match_previews_cups"     # fichas de copa: el mantenimiento gradúa las suyas
 CUP_GRADE_LOOKBACK_DAYS = 14             # = GRADE_LOOKBACK_DAYS de match_preview_store
 
@@ -907,7 +912,7 @@ def uefa_box_pending(docs: list[dict], failed: dict) -> list[dict]:
     antiguo (los que ya tienen box score se quitan aparte, mirando hl_uefa_match_players)."""
     ok = [d for d in docs if d.get("finished") and d.get("match_id") is not None and d.get("date")
           and d.get("comp") in UEFA_COMPS and d.get("home_team_id") is not None and d.get("away_team_id") is not None
-          and int(failed.get(str(d["match_id"]), 0)) < hp.HL_MAX_ATTEMPTS]
+          and int(failed.get(str(d["match_id"]), 0)) < UEFA_PLAYERS_MAX_ATTEMPTS]
     ok.sort(key=lambda d: (d.get("date") or "", str(d["match_id"])), reverse=True)
     return ok
 
@@ -931,7 +936,7 @@ async def _uefa_players(dry_run, api_key, quota, store, client, budget, summary)
     by = Counter(f"{d['comp']} {_fdco_of(str(d['date'])[:10])}" for d in pend)
     summary.update(uefa_saved=len(docs), already_done=len(have), pending_detail=len(pend),
                    pending_by_comp_season=dict(sorted(by.items())),
-                   failed_out=sum(1 for v in failed.values() if int(v) >= hp.HL_MAX_ATTEMPTS))
+                   failed_out=sum(1 for v in failed.values() if int(v) >= UEFA_PLAYERS_MAX_ATTEMPTS))
     if dry_run:
         summary["would_fetch"] = min(len(pend), budget.left)
         return
@@ -949,7 +954,7 @@ async def _uefa_players(dry_run, api_key, quota, store, client, budget, summary)
             if parsed is None:
                 n = int(failed.get(str(d["match_id"]), 0)) + 1
                 failed[str(d["match_id"])] = n
-                counts["empty" if n >= hp.HL_MAX_ATTEMPTS else "error"] += 1
+                counts["empty" if n >= UEFA_PLAYERS_MAX_ATTEMPTS else "error"] += 1
                 return
             counts["done"] += 1
             out[str(d["match_id"])] = {**parsed, "comp": d["comp"], "round": d.get("round"),

@@ -839,16 +839,13 @@ def test_uefa_players_carga_reintentos_y_coleccion_aparte():
     client = _Client(boxes={500: _box(10, "H0", 20, "A0")})      # 501 sale vacío
     out = _run("uefa_players", client, st)
     assert out["ok"], out["errors"]
-    assert out["requests"] == 2 and out["fetched"] == {"done": 1, "empty": 0, "error": 1}
+    assert out["requests"] == 2 and out["fetched"] == {"done": 1, "empty": 1, "error": 0}
     doc = st.c[L.UEFA_PLAYERS]["500"]
     assert doc["div"] == "CL" and doc["season"] == "2627" and doc["comp"] == "CL" and doc["round"] == "R"
     assert [t["side"] for t in doc["teams"]] == ["home", "away"] and doc["teams"][0]["team_id"] == 10
     assert L.PLAYERS not in st.c                                  # hl_match_players (ligas) no se toca
     assert st.c[L.STATE][L.UEFA_PLAYERS_FAILED]["attempts"] == {"501": 1}
-    # Siguiente pasada: solo el vacío, hasta agotar intentos; después no se pide más.
-    for _ in range(2):
-        _run("uefa_players", _Client(), st)
-    assert st.c[L.STATE][L.UEFA_PLAYERS_FAILED]["attempts"] == {"501": 3}
+    # Un solo intento: la pasada siguiente ya no lo pide (las previas no tienen box score).
     c = _Client()
     out = _run("uefa_players", c, st)
     assert c.calls == [] and out["pending_detail"] == 0 and out["failed_out"] == 1
