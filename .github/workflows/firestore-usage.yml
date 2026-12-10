@@ -1,0 +1,40 @@
+# SOLO LECTURA (manual, sin cron): uso diario de Firestore (lecturas, escrituras, borrados y tamaño)
+# de Cloud Monitoring, para comprobar que una carga nueva cabe en la cuota gratuita
+# (scripts/ops/firestore_usage.py). Log: nombres de métrica, días y números. No escribe nada.
+name: firestore-usage
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Días hacia atrás (máx. 30)"
+        default: "8"
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Uso diario de Firestore
+        env:
+          DAYS: ${{ inputs.days }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "$DAYS" =~ ^[0-9]{1,2}$ ]] && [ "$DAYS" -le 30 ] || { echo "days inválido"; exit 1; }
+          TOKEN=$(gcloud auth print-access-token) PROJECT=prediction-intelligence python scripts/ops/firestore_usage.py
