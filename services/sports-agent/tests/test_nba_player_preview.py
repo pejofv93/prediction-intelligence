@@ -1,0 +1,130 @@
+"""Tests del modelo de jugadores de la NBA (np-v1): puro, sin red ni Firestore."""
+import math
+import random
+from datetime import date, timedelta
+
+import pytest
+
+from analyzers import nba_player_preview as npp
+
+
+def _ath(pid, name, pos, starter, stats, dnp=False):
+    return {"athlete": {"id": pid, "displayName": name, "position": {"abbreviation": pos}},
+            "starter": starter, "didNotPlay": dnp, "stats": stats}
+
+
+def _summary(completed=True):
+    names = ["MIN", "PTS", "FG", "3PT", "FT", "REB", "AST", "TO", "STL", "BLK", "OREB", "DREB", "PF", "+/-"]
+    def blk(tid, rows):
+        return {"team": {"id": tid}, "statistics": [{"names": names, "athletes": rows}]}
+    return {
+        "header": {"season": {"type": 2}, "competitions": [{
+            "status": {"type": {"completed": completed}},
+            "competitors": [{"homeAway": "home", "team": {"id": "1", "abbreviation": "BOS"}},
+                            {"homeAway": "away", "team": {"id": "2", "abbreviation": "NYK"}}]}]},
+        "boxscore": {"players": [
+            blk("2", [_ath("20", "B Uno", "PG", True, ["30", "12", "4-9", "2-5", "2-2", "3", "7", "1", "0", "0", "0", "3", "2", "+1"])]),
+            blk("1", [_ath("10", "A Uno", "SF", True, ["36:30", "25", "9-18", "3-7", "4-4", "8", "5", "2", "1", "0", "1", "7", "3", "+5"]),
+                      _ath("11", "A Dos", "C", False, ["--"] * 14, dnp=True),
+                      _ath("12", "A Tres", "G-F", False, ["0", "0", "0-0", "0-0", "0-0", "0", "0", "0", "0", "0", "0", "0", "0", "0"])]),
+        ]},
+    }
+
+
+def test_game_from_summary_parses_players_by_team_id():
+    rec, why = npp.game_from_summary(_summary(), "401", "20251205", "N2025")
+    assert why is None
+    assert rec["date"] == "2025-12-05" and rec["stype"] == 2 and rec["home"]["code"] == "BOS"
+    assert [p["pid"] for p in rec["home"]["players"]] == ["10"]        # sin el que no jugó ni el de 0 min
+    p = rec["home"]["players"][0]
+    assert (p["pos"], p["start"], p["min"], p["pts"], p["reb"], p["ast"], p["fg3m"]) == ("F", True, 36, 25, 8, 5, 3)
+    assert rec["away"]["players"][0]["pos"] == "G"
+
+
+def test_game_from_summary_not_finished():
+    assert npp.game_from_summary(_summary(completed=False), "401", "20251205", "N2025") == (None, "no_terminado")
+
+
+def test_position_map():
+    assert npp.position({"position": {"abbreviation": "G-F"}}) == "G"
+    assert npp.position({"position": {"abbreviation": "PF"}}) == "F"
+    assert npp.position({}) is None
+
+
+def test_nb_over_matches_poisson_and_is_monotonic():
+    lam = 2.3
+    pois = 1 - sum(math.exp(-lam) * lam ** k / math.factorial(k) for k in range(2))
+    assert npp.nb_over(lam, 1.0, 1.5) == pytest.approx(pois)
+    assert npp.nb_over(lam, 1.5, 1.5) < pois            # más varianza con media baja: más ceros
+    ps = [npp.nb_over(20.0, 2.0, ln) for ln in (10.5, 15.5, 19.5, 24.5, 30.5)]
+    assert ps == sorted(ps, reverse=True) and 0 < ps[-1] < ps[0] < 1
+    assert npp.nb_over(0.0, 2.0, 0.5) == 0.0
+
+
+def test_lines_for():
+    assert npp.lines_for(21.7, "pts") == (17.5, 21.5, 25.5)
+    assert npp.lines_for(1.2, "fg3m") == (0.5, 1.5, 2.5)
+    assert npp.lines_for(0.3, "fg3m") == (0.5, 1.5)
+
+
+def _season(seed=1, teams=4, rounds=12, season="N2024", start=date(2024, 10, 22)):
+    """Liga sintética: cada equipo 6 jugadores fijos; jornada = un día, todos juegan."""
+    rnd = random.Random(seed)
+    roster = {t: [(f"{t}{i}", "GFC"[i % 3], i < 5) for i in range(6)] for t in range(teams)}
+    games, d = [], start
+    for r in range(rounds):
+        order = list(range(teams))
+        rnd.shuffle(order)
+        for h, a in zip(order[::2], order[1::2]):
+            g = {"gid": f"{season}{r}{h}{a}", "season": season, "date": d.isoformat(), "stype": 2}
+            for side, t in (("home", h), ("away", a)):
+                ps = []
+                for pid, pos, st in roster[t]:
+                    m = 34 if st else 18
+                    ps.append({"pid": pid, "name": pid, "pos": pos, "start": st, "min": m,
+                               "pts": rnd.randint(5, 30) if st else rnd.randint(0, 10), "reb": rnd.randint(1, 10),
+                               "ast": rnd.randint(0, 8), "fg3m": rnd.randint(0, 4)})
+                g[side] = {"tid": str(t), "code": f"T{t}", "players": ps}
+            games.append(g)
+        d += timedelta(days=1)
+    return games
+
+
+def test_history_candidates_and_predict():
+    games = _season()
+    hist = npp.History()
+    for g in games:
+        hist.update(g)
+    cands = hist.candidates("0")
+    assert cands == sorted(f"0{i}" for i in range(6))      # todos > 15 min y en los 3 últimos
+    pred = hist.predict("N2024", "home", "0", "1", "00")
+    assert pred and not pred["low_sample"] and pred["exp_min"] == 34
+    for s in npp.STATS:
+        st = pred["stats"][s]
+        assert st["mu"] > 0 and st["ref_player"] > 0 and st["ref_pos"] > 0
+
+
+def test_traded_player_is_not_candidate():
+    games = _season(rounds=6)
+    hist = npp.History()
+    for g in games:
+        hist.update(g)
+    # el jugador 10 aparece ahora con el equipo 0 en su último partido
+    g = dict(games[-1])
+    hist.player_last["10"].append((g["date"], 30, "0"))
+    assert not hist.same_team("10", "1")
+
+
+def test_backtest_rows_walk_forward():
+    games = _season(season="N2023", rounds=10) + _season(seed=2, season="N2024", start=date(2024, 10, 22), rounds=10)
+    rows_p, rows_pos, counts, phi = npp.backtest_rows(games, eval_seasons=("N2024",))
+    assert rows_p and len(rows_p) == len(rows_pos)
+    assert {r[0] for r in rows_p} == {"N2024"} and {r[2] for r in rows_p} == set(npp.MARKETS)
+    assert all(0.0 <= r[5] <= 1.0 and 0.0 <= r[6] <= 1.0 and r[4] in (0, 1) for r in rows_p)
+    assert counts["evaluados"] > 0 and set(phi) == set(npp.STATS)
+
+
+def test_games_rs_filters_playoffs():
+    g = _season(rounds=1)
+    po = dict(g[0], stype=3, gid="po")
+    assert [x["gid"] for x in npp.games_rs(g + [po])] == sorted(x["gid"] for x in g)

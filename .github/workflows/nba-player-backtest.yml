@@ -1,0 +1,65 @@
+# Backtest walk-forward del modelo de jugadores de la NBA np-v1 (scripts/ops/nba_player_backtest.py):
+# puntos, rebotes, asistencias y triples por jugador. Todo en el runner: el box score por jugador se baja
+# de ESPN (público, sin clave) y se guarda en la caché de GitHub Actions; sin Firestore ni Cloud Run.
+# Manual. Por defecto no escribe; con confirmar=ESCRIBIR guarda SOLO match_preview_metrics/np-v1-NBA_backtest.
+# Log: solo agregados (recuentos, peticiones, Brier, IC95 y n por mercado y temporada).
+name: nba-player-backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: "ESCRIBIR = guardar líneas, métricas y etiquetas (vacío = solo leer)"
+        default: ""
+      minutos:
+        description: "Tope de minutos de descarga en esta pasada (lo que falte, en la siguiente)"
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx scipy
+
+      - name: Caché de box scores (ESPN)
+        uses: actions/cache/restore@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}
+          restore-keys: nba-players-v1-
+
+      - name: Auth GCP (solo para escribir)
+        if: ${{ inputs.confirmar == 'ESCRIBIR' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Bajar lo que falte y backtest (escribe solo con confirmar=ESCRIBIR)
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          CONFIRMAR: ${{ inputs.confirmar }}
+          TIME_BUDGET_MIN: ${{ inputs.minutos }}
+          CACHE_DIR: nba_players_cache
+        run: |
+          [[ "$TIME_BUDGET_MIN" =~ ^[0-9]{1,3}$ ]] && [ "$TIME_BUDGET_MIN" -le 320 ] || { echo "minutos inválido (máx. 320)"; exit 1; }
+          python scripts/ops/nba_player_backtest.py
+
+      - name: Guardar caché (también si la pasada se corta)
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}

@@ -1,0 +1,392 @@
+"""
+services/sports-agent/analyzers/nba_player_preview.py
+Jugadores en las fichas de la NBA (np-v1) — modelo puro: sin red ni Firestore.
+Decisión del usuario (10-dic-2026): puntos, rebotes, asistencias y triples por jugador, con línea
+principal y % de más; quién juega por sus últimos partidos; ⭐ con la regla de la NBA (la de Europa).
+
+Datos: el box score por jugador del «summary» de ESPN (público, sin clave), el mismo que ya lee la
+carga de nba_games (que solo guarda los totales de equipo). game_from_summary lo convierte en un
+registro compacto por partido. Solo fase regular (como el backtest de equipos de la NBA).
+
+Modelo, por jugador y partido (walk-forward por día: solo partidos de días anteriores):
+  - Juega si salió en al menos PLAYS_MIN_APPS de los PLAYS_LAST_N últimos partidos de su equipo, con
+    MIN_AVG_MIN minutos de media en sus últimas MIN_LAST apariciones, y sus últimas PLAYS_LAST_N
+    apariciones fueron todas con ese equipo (fuera los traspasados). Sin MIN_APPS apariciones en esta
+    temporada y la anterior: muestra insuficiente (se calcula, nunca lleva ⭐).
+  - Minutos esperados: media de sus últimas MIN_LAST apariciones (tope 48).
+  - Ritmo por minuto (temporada actual peso 1, anterior 0,5) encogido hacia el de su posición
+    (G, F, C) en la liga con K_MIN minutos ficticios.
+  - Rival: lo que concede por partido en esa estadística frente a la media de la liga (encogido con
+    OPP_K partidos de la media). Casa/fuera: cociente de la liga.
+  - media = ritmo × minutos esperados × rival × casa/fuera.
+  - P(más de x,5): binomial negativa con varianza = φ × media; φ por estadística sale de los residuos
+    del modelo de los días anteriores (walk-forward; sin MIN_DISP_ROWS, PHI_DEFAULT).
+Referencias del backtest (las dos de la regla), con la misma distribución y la misma φ (solo cambia
+la media): la media por partido del propio jugador (mismos pesos) y la media por partido de los
+titulares de su posición en la liga.
+Líneas: alrededor de la media del propio jugador (no del modelo, para no elegirlas con él):
+L0 = parte entera de su media + 0,5 y L0 ± LINE_STEP. La línea principal de la ficha es, de esas, la de
+P(más) del modelo más cercana al 50 % (como en fútbol).
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict, deque
+from typing import Iterable, Optional
+
+MODEL_VERSION = "np-v1"
+LEAGUE = "NBA"
+METRICS_DOC = f"{MODEL_VERSION}-{LEAGUE}_backtest"
+
+STATS = ("pts", "reb", "ast", "fg3m")
+MARKETS = {"pts_player": "pts", "reb_player": "reb", "ast_player": "ast", "fg3m_player": "fg3m"}
+STAT_NAMES = {"pts": "Puntos", "reb": "Rebotes", "ast": "Asistencias", "fg3m": "Triples"}
+LINE_STEP = {"pts": 4.0, "reb": 2.0, "ast": 2.0, "fg3m": 1.0}
+POSITIONS = ("G", "F", "C")
+_POS_MAP = {"PG": "G", "SG": "G", "G": "G", "SF": "F", "PF": "F", "F": "F", "C": "C"}
+
+PLAYS_LAST_N, PLAYS_MIN_APPS = 3, 2
+MIN_AVG_MIN = 15.0
+MIN_LAST = 5
+MIN_APPS = 5
+MAX_MIN = 48.0
+K_MIN = 200.0          # minutos ficticios al ritmo de la posición
+OPP_K = 8.0            # partidos de la media de la liga
+W_CUR, W_PREV = 1.0, 0.5
+PHI_DEFAULT = {"pts": 2.0, "reb": 1.4, "ast": 1.4, "fg3m": 1.2}
+PHI_MIN, PHI_MAX = 1.0, 5.0
+MIN_DISP_ROWS = 500
+SEASON_TYPE_RS = 2
+
+EVAL_SEASONS = ("N2024", "N2025", "N2026")
+RECENT_SEASONS = ("N2025", "N2026")
+WARMUP_SEASONS = ("N2023",)
+SEASONS = WARMUP_SEASONS + EVAL_SEASONS
+
+
+def prev_season(s: str) -> str:
+    """'N2025' → 'N2024'."""
+    return f"N{int(s[1:]) - 1}"
+
+
+# ── ESPN summary → registro compacto ───────────────────────────────────────────
+
+def _int(v) -> Optional[int]:
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _minutes(v) -> int:
+    """'34' o '34:12' → 34; vacío o '--' → 0."""
+    return _int(str(v or "").split(":")[0]) or 0
+
+
+def _made(v) -> Optional[int]:
+    """'3-7' → 3."""
+    parts = str(v or "").split("-")
+    return _int(parts[0]) if len(parts) == 2 else None
+
+
+def position(athlete: dict) -> Optional[str]:
+    ab = str(((athlete or {}).get("position") or {}).get("abbreviation") or "").upper()
+    return _POS_MAP.get(ab.split("-")[0])
+
+
+def _players(block: dict) -> list[dict]:
+    """statistics[0] de un equipo del box score → jugadores que jugaron."""
+    out = []
+    for st in block.get("statistics") or []:
+        names = [str(x).upper() for x in (st.get("names") or st.get("labels") or [])]
+        idx = {n: i for i, n in enumerate(names)}
+        if not all(k in idx for k in ("MIN", "PTS", "REB", "AST", "3PT")):
+            continue
+        for a in st.get("athletes") or []:
+            vals = a.get("stats") or []
+            if a.get("didNotPlay") or len(vals) < len(names):
+                continue
+            ath = a.get("athlete") or {}
+            mins = _minutes(vals[idx["MIN"]])
+            row = {"pid": str(ath.get("id") or ""), "name": ath.get("displayName") or ath.get("shortName"),
+                   "pos": position(ath), "start": bool(a.get("starter")), "min": min(mins, 70),
+                   "pts": _int(vals[idx["PTS"]]), "reb": _int(vals[idx["REB"]]),
+                   "ast": _int(vals[idx["AST"]]), "fg3m": _made(vals[idx["3PT"]])}
+            if row["pid"] and mins > 0 and all(row[s] is not None for s in STATS):
+                out.append(row)
+        break
+    return out
+
+
+def game_from_summary(summary: dict, event_id: str, us_day: str, season: str) -> tuple[Optional[dict], Optional[str]]:
+    """summary de ESPN → (registro, None) o (None, motivo). us_day 'YYYYMMDD' (día de EE. UU.)."""
+    comp = (((summary or {}).get("header") or {}).get("competitions") or [{}])[0]
+    if not (((comp.get("status") or {}).get("type") or {}).get("completed", True)):
+        return None, "no_terminado"
+    sides = {c.get("homeAway"): str((c.get("team") or {}).get("id") or "") for c in comp.get("competitors") or []}
+    codes = {c.get("homeAway"): (c.get("team") or {}).get("abbreviation") for c in comp.get("competitors") or []}
+    if not sides.get("home") or not sides.get("away"):
+        return None, "sin_local_visitante"
+    rec = {"gid": str(event_id), "season": season, "date": f"{us_day[:4]}-{us_day[4:6]}-{us_day[6:]}",
+           "stype": ((summary.get("header") or {}).get("season") or {}).get("type")}
+    for blk in ((summary.get("boxscore") or {}).get("players") or []):
+        tid = str((blk.get("team") or {}).get("id") or "")
+        side = next((k for k, v in sides.items() if v == tid and k in ("home", "away")), None)
+        if side:
+            rec[side] = {"tid": tid, "code": codes.get(side), "players": _players(blk)}
+    if "home" not in rec or "away" not in rec:
+        return None, "sin_box_score_de_jugadores"
+    if not rec["home"]["players"] or not rec["away"]["players"]:
+        return None, "box_score_vacio"
+    return rec, None
+
+
+# ── Distribución ───────────────────────────────────────────────────────────────
+
+def nb_over(mu: float, phi: float, line: float) -> float:
+    """P(Y > line) con Y de media mu y varianza phi·mu: binomial negativa (phi > 1) o Poisson."""
+    if mu <= 0:
+        return 0.0
+    k_max = int(math.floor(line))
+    if k_max < 0:
+        return 1.0
+    if phi <= 1.0 + 1e-9:
+        term = math.exp(-mu)
+        cdf = term
+        for i in range(1, k_max + 1):
+            term *= mu / i
+            cdf += term
+    else:
+        r = mu / (phi - 1.0)
+        p = r / (r + mu)
+        term = math.exp(r * math.log(p))
+        cdf = term
+        for i in range(1, k_max + 1):
+            term *= (i - 1 + r) / i * (1.0 - p)
+            cdf += term
+    return max(0.0, min(1.0, 1.0 - cdf))
+
+
+def lines_for(base: float, stat: str) -> tuple[float, ...]:
+    """Líneas alrededor de la media del jugador: L0 = parte entera + 0,5 y L0 ± LINE_STEP (≥ 0,5)."""
+    l0 = math.floor(max(base, 0.0)) + 0.5
+    d = LINE_STEP[stat]
+    return tuple(sorted({x for x in (l0 - d, l0, l0 + d) if x >= 0.5}))
+
+
+def main_line(probs: dict) -> Optional[float]:
+    """Línea con P(más) más cercana al 50 % (empate: la más baja)."""
+    return min(probs, key=lambda ln: (abs(probs[ln] - 0.5), ln)) if probs else None
+
+
+# ── Historial walk-forward ─────────────────────────────────────────────────────
+
+def _acc():
+    return {s: 0.0 for s in STATS}
+
+
+def _w(season: str, cur: str) -> float:
+    return W_CUR if season == cur else W_PREV
+
+
+class History:
+    """Acumulados por temporada. update(g) después de predecir el día de g."""
+
+    def __init__(self):
+        self.player = defaultdict(lambda: defaultdict(lambda: {"n": 0, "min": 0.0, "sum": _acc()}))
+        self.player_last = defaultdict(lambda: deque(maxlen=MIN_LAST))     # (fecha, minutos, equipo)
+        self.player_pos: dict = {}
+        self.names: dict = {}
+        self.team_last = defaultdict(lambda: deque(maxlen=PLAYS_LAST_N))   # {pid: minutos}
+        self.team_last_date: dict = {}
+        self.conc = defaultdict(lambda: defaultdict(lambda: {"n": 0, "sum": _acc()}))   # equipo → temp
+        self.league = defaultdict(lambda: {"n": 0, "sum": _acc(), "home": _acc(), "nh": 0,
+                                           "away": _acc(), "na": 0})
+        self.pos = defaultdict(lambda: {"min": 0.0, "sum": _acc(), "st_n": 0, "st_sum": _acc()})  # (temp, pos)
+
+    def update(self, g: dict) -> None:
+        s_ = g["season"]
+        lg = self.league[s_]
+        for side, opp in (("home", "away"), ("away", "home")):
+            t, o = g[side], g[opp]
+            tot = {s: sum(p[s] for p in t["players"]) for s in STATS}
+            lg["n"] += 1
+            lg["nh" if side == "home" else "na"] += 1
+            c = self.conc[o["tid"]][s_]
+            c["n"] += 1
+            for s in STATS:
+                lg["sum"][s] += tot[s]
+                lg[side][s] += tot[s]
+                c["sum"][s] += tot[s]
+            self.team_last[t["tid"]].append({p["pid"]: p["min"] for p in t["players"]})
+            self.team_last_date[t["tid"]] = g["date"]
+            for p in t["players"]:
+                acc = self.player[p["pid"]][s_]
+                acc["n"] += 1
+                acc["min"] += p["min"]
+                for s in STATS:
+                    acc["sum"][s] += p[s]
+                self.player_last[p["pid"]].append((g["date"], p["min"], t["tid"]))
+                if p.get("pos"):
+                    self.player_pos[p["pid"]] = p["pos"]
+                if p.get("name"):
+                    self.names[p["pid"]] = p["name"]
+                if p.get("pos") in POSITIONS:
+                    pa = self.pos[(s_, p["pos"])]
+                    pa["min"] += p["min"]
+                    for s in STATS:
+                        pa["sum"][s] += p[s]
+                    if p.get("start"):
+                        pa["st_n"] += 1
+                        for s in STATS:
+                            pa["st_sum"][s] += p[s]
+
+    # ── consultas ──
+    def same_team(self, pid, tid) -> bool:
+        apps = list(self.player_last.get(pid) or [])[-PLAYS_LAST_N:]
+        return bool(apps) and all(a[2] == tid for a in apps)
+
+    def plays(self, tid, pid) -> bool:
+        last = list(self.team_last.get(tid) or [])
+        if len(last) < PLAYS_LAST_N or sum(1 for m in last if pid in m) < PLAYS_MIN_APPS:
+            return False
+        apps = list(self.player_last.get(pid) or [])
+        return bool(apps) and sum(a[1] for a in apps) / len(apps) >= MIN_AVG_MIN and self.same_team(pid, tid)
+
+    def candidates(self, tid) -> list:
+        last = list(self.team_last.get(tid) or [])
+        pids = {pid for m in last for pid in m}
+        return sorted(pid for pid in pids if self.player_pos.get(pid) in POSITIONS and self.plays(tid, pid))
+
+    def predict(self, season: str, side: str, tid, oid, pid) -> Optional[dict]:
+        """{estadística: {mu, ref_player, ref_pos}} + muestra, o None si no hay con qué."""
+        pos = self.player_pos.get(pid)
+        if pos not in POSITIONS:
+            return None
+        seasons = (season, prev_season(season))
+        accs = [(self.player[pid][s], _w(s, season)) for s in seasons if s in self.player[pid]]
+        n_raw = sum(a["n"] for a, _ in accs)
+        n_w = sum(a["n"] * w for a, w in accs)
+        min_w = sum(a["min"] * w for a, w in accs)
+        last = list(self.player_last.get(pid) or [])
+        if not n_raw or not last or min_w <= 0:
+            return None
+        exp_min = min(MAX_MIN, sum(a[1] for a in last) / len(last))
+        lgs = [(self.league[s], _w(s, season)) for s in seasons if s in self.league]
+        poss = [(self.pos[(s, pos)], _w(s, season)) for s in seasons if (s, pos) in self.pos]
+        concs = [(self.conc[oid][s], _w(s, season)) for s in seasons if s in self.conc[oid]]
+        ln = sum(l["n"] * w for l, w in lgs)
+        pmin = sum(p["min"] * w for p, w in poss)
+        st_n = sum(p["st_n"] * w for p, w in poss)
+        if not ln or not pmin or not st_n:
+            return None
+        out = {"low_sample": n_raw < MIN_APPS, "n_apps": n_raw, "exp_min": round(exp_min, 1),
+               "last_date": last[-1][0], "pos": pos, "stats": {}}
+        cn = sum(c["n"] * w for c, w in concs)
+        nh = sum(l["nh"] * w for l, w in lgs)
+        na = sum(l["na"] * w for l, w in lgs)
+        for s in STATS:
+            psum = sum(a["sum"][s] * w for a, w in accs)
+            pos_rate = sum(p["sum"][s] * w for p, w in poss) / pmin
+            rate = (psum + K_MIN * pos_rate) / (min_w + K_MIN)
+            lmean = sum(l["sum"][s] * w for l, w in lgs) / ln
+            if lmean <= 0:
+                continue
+            csum = sum(c["sum"][s] * w for c, w in concs)
+            opp = ((csum + OPP_K * lmean) / (cn + OPP_K)) / lmean
+            side_sum = sum(l[side][s] * w for l, w in lgs)
+            side_n = nh if side == "home" else na
+            side_f = (side_sum / side_n) / lmean if side_n else 1.0
+            out["stats"][s] = {"mu": rate * exp_min * opp * side_f, "ref_player": psum / n_w,
+                               "ref_pos": sum(p["st_sum"][s] * w for p, w in poss) / st_n}
+        return out if out["stats"] else None
+
+
+class Dispersion:
+    """φ por estadística = Σ(y − media)² / Σ media de las predicciones del modelo de días anteriores."""
+
+    def __init__(self):
+        self.num, self.den, self.n = _acc(), _acc(), {s: 0 for s in STATS}
+
+    def add(self, s: str, y: float, mu: float) -> None:
+        if mu > 0:
+            self.num[s] += (y - mu) ** 2
+            self.den[s] += mu
+            self.n[s] += 1
+
+    def phi(self, s: str) -> float:
+        if self.n[s] < MIN_DISP_ROWS or self.den[s] <= 0:
+            return PHI_DEFAULT[s]
+        return max(PHI_MIN, min(PHI_MAX, self.num[s] / self.den[s]))
+
+    def as_dict(self) -> dict:
+        return {s: round(self.phi(s), 3) for s in STATS}
+
+
+def player_markets(pred: dict, disp: Dispersion) -> dict:
+    """{mercado: {mu, phi, lines: {línea: (p_modelo, p_jugador, p_posición)}}} de una predicción."""
+    out = {}
+    for mk, s in MARKETS.items():
+        sp = pred["stats"].get(s)
+        if sp is None:
+            continue
+        phi = disp.phi(s)
+        out[mk] = {"mu": sp["mu"], "phi": phi,
+                   "lines": {ln: (nb_over(sp["mu"], phi, ln), nb_over(sp["ref_player"], phi, ln),
+                                  nb_over(sp["ref_pos"], phi, ln))
+                             for ln in lines_for(sp["ref_player"], s)}}
+    return out
+
+
+def games_rs(records: Iterable[dict]) -> list[dict]:
+    """Registros → solo fase regular, ordenados por fecha."""
+    out = [g for g in records if g.get("stype") == SEASON_TYPE_RS and g.get("home") and g.get("away")]
+    return sorted(out, key=lambda g: (g["date"], g["gid"]))
+
+
+def backtest_rows(games: list[dict], eval_seasons: Iterable[str] = EVAL_SEASONS) -> tuple[list, list, dict, dict]:
+    """Walk-forward por día. Filas (temporada, liga, mercado, línea, y, p_ref, p_modelo, partido)
+    frente a la media del jugador y frente a la de su posición. Solo jugadores que cumplían la regla
+    de «juega» antes del partido Y jugaron (si no juega, la apuesta se anula), sin muestra
+    insuficiente, en eval_seasons. φ se aprende también en el calentamiento."""
+    eval_seasons = set(eval_seasons)
+    hist, disp = History(), Dispersion()
+    rows_player, rows_pos = [], []
+    counts: dict = defaultdict(int)
+    by_day = defaultdict(list)
+    for g in games:
+        by_day[g["date"]].append(g)
+    for day in sorted(by_day):
+        pending = []                                    # residuos del día: entran en φ al acabar el día
+        for g in by_day[day]:
+            for side, opp in (("home", "away"), ("away", "home")):
+                t, o = g[side], g[opp]
+                played = {p["pid"]: p for p in t["players"]}
+                for pid in hist.candidates(t["tid"]):
+                    if pid not in played:
+                        counts["no jugó (anulada)"] += g["season"] in eval_seasons
+                        continue
+                    pred = hist.predict(g["season"], side, t["tid"], o["tid"], pid)
+                    if pred is None:
+                        counts["sin historial"] += g["season"] in eval_seasons
+                        continue
+                    actual = played[pid]
+                    for s, sp in pred["stats"].items():
+                        pending.append((s, actual[s], sp["mu"]))
+                    if g["season"] not in eval_seasons:
+                        continue
+                    if pred["low_sample"]:
+                        counts["muestra insuficiente"] += 1
+                        continue
+                    counts["evaluados"] += 1
+                    for mk, blk in player_markets(pred, disp).items():
+                        y_val = actual[MARKETS[mk]]
+                        for ln, (pm, pp_, ppos) in blk["lines"].items():
+                            base = (g["season"], LEAGUE, mk, ln, int(y_val > ln))
+                            rows_player.append(base + (pp_, pm, g["gid"]))
+                            rows_pos.append(base + (ppos, pm, g["gid"]))
+        for g in by_day[day]:
+            hist.update(g)
+        for s, y, mu in pending:
+            disp.add(s, y, mu)
+    return rows_player, rows_pos, dict(counts), disp.as_dict()
