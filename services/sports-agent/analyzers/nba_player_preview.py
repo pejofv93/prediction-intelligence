@@ -57,6 +57,7 @@ PHI_DEFAULT = {"pts": 2.0, "reb": 1.4, "ast": 1.4, "fg3m": 1.2}
 PHI_MIN, PHI_MAX = 1.0, 5.0
 MIN_DISP_ROWS = 500
 SEASON_TYPE_RS = 2
+LABEL_EDGE_NAME = "ventaja medida"     # = analyzers.match_preview.LABEL_EDGE (aquí sin importarlo: módulo puro)
 
 EVAL_SEASONS = ("N2024", "N2025", "N2026")
 RECENT_SEASONS = ("N2025", "N2026")
@@ -323,8 +324,19 @@ class Dispersion:
         return {s: round(self.phi(s), 3) for s in STATS}
 
 
-def player_markets(pred: dict, disp: Dispersion) -> dict:
-    """{mercado: {mu, phi, lines: {línea: (p_modelo, p_jugador, p_posición)}}} de una predicción."""
+class FixedPhi:
+    """φ ya calculada (la del backtest guardado) con la interfaz de Dispersion."""
+
+    def __init__(self, phi: Optional[dict] = None):
+        self._phi = {s: float((phi or {}).get(s) or PHI_DEFAULT[s]) for s in STATS}
+
+    def phi(self, s: str) -> float:
+        return self._phi[s]
+
+
+def player_markets(pred: dict, disp) -> dict:
+    """{mercado: {mu, phi, lines: {línea: (p_modelo, p_jugador, p_posición)}}} de una predicción.
+    disp: Dispersion (backtest, walk-forward) o FixedPhi (fichas)."""
     out = {}
     for mk, s in MARKETS.items():
         sp = pred["stats"].get(s)
@@ -390,3 +402,103 @@ def backtest_rows(games: list[dict], eval_seasons: Iterable[str] = EVAL_SEASONS)
         for s, y, mu in pending:
             disp.add(s, y, mu)
     return rows_player, rows_pos, dict(counts), disp.as_dict()
+
+
+# ── Fichas: sección Jugadores y píldora ────────────────────────────────────────
+# Lesionados: listado público de ESPN (site.api.espn.com/.../nba/injuries, una petición por pasada).
+# El id del jugador no viene en athlete.id (sale null): se saca del enlace de su ficha (/id/{n}/).
+# «Out» y «Suspension» → fuera de la ficha; «Day-To-Day» → sale con «Duda» y nunca da píldora.
+
+INJURIES_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
+OUT_STATUSES = {"out", "suspension"}
+MAX_PLAYERS = 5
+PILL_MIN, PILL_MAX = 0.60, 0.90
+
+
+def _athlete_id(ath: dict) -> str:
+    import re
+    if ath.get("id"):
+        return str(ath["id"])
+    for ln in ath.get("links") or []:
+        m = re.search(r"/id/(\d+)", str(ln.get("href") or ""))
+        if m:
+            return m.group(1)
+    return ""
+
+
+def injuries_from_espn(data: Optional[dict]) -> dict:
+    """{id de jugador: 'fuera' | 'duda'} del listado de lesionados de ESPN."""
+    out = {}
+    for team in (data or {}).get("injuries") or []:
+        for i in team.get("injuries") or []:
+            pid = _athlete_id(i.get("athlete") or {})
+            st = str(i.get("status") or "").strip().lower()
+            if pid and st:
+                out[pid] = "fuera" if st in OUT_STATUSES else "duda"
+    return out
+
+
+def history_from(records: Iterable[dict], before: Optional[str] = None) -> History:
+    """History con los partidos de fase regular anteriores a `before` (AAAA-MM-DD; None = todos)."""
+    hist = History()
+    for g in games_rs(records):
+        if before is None or g["date"] < before:
+            hist.update(g)
+    return hist
+
+
+def team_ids(records: Iterable[dict]) -> dict:
+    """{abreviatura de ESPN: id de equipo} con el partido más reciente de cada uno."""
+    out = {}
+    for g in sorted(records, key=lambda x: x.get("date") or ""):
+        for side in ("home", "away"):
+            t = g.get(side) or {}
+            if t.get("code") and t.get("tid"):
+                out[t["code"]] = t["tid"]
+    return out
+
+
+def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away_tid, home_name: str,
+                  away_name: str, injuries: Optional[dict] = None,
+                  max_players: int = MAX_PLAYERS) -> tuple[Optional[dict], Optional[dict]]:
+    """(sección, píldora) de una ficha de la NBA.
+    Sección: {"home": [...], "away": [...]}, hasta max_players por equipo (los de más minutos
+    esperados); cada jugador {name, last_date, exp_min, low_sample, doubt, stats: {mercado: {mu, line,
+    p, edge}}}: línea principal = la de P(más) más cercana al 50 % de las del backtest. Los «fuera» del
+    listado de lesionados no salen. None si ningún equipo tiene jugadores.
+    Píldora: como mucho 1 por partido, solo de mercados con ⭐, jugador sin muestra insuficiente ni
+    duda; en cada mercado la línea más alta con P entre PILL_MIN y PILL_MAX, y de todas la de más P."""
+    injuries = injuries or {}
+    out: dict = {"home": [], "away": []}
+    best = None
+    for side, tid, oid, team in (("home", home_tid, away_tid, home_name), ("away", away_tid, home_tid, away_name)):
+        rows = []
+        for pid in hist.candidates(tid):
+            status = injuries.get(pid)
+            if status == "fuera":
+                continue
+            pred = hist.predict(season, side, tid, oid, pid)
+            if pred is None:
+                continue
+            stats = {}
+            for mk, blk in player_markets(pred, disp).items():
+                probs = {ln: v[0] for ln, v in blk["lines"].items()}
+                ml = main_line(probs)
+                if ml is None:
+                    continue
+                edge = labels.get(mk) == LABEL_EDGE_NAME
+                stats[mk] = {"mu": round(blk["mu"], 1), "line": ml, "p": round(probs[ml], 3), "edge": edge}
+                ok = [(ln, p) for ln, p in probs.items() if PILL_MIN <= p <= PILL_MAX]
+                if edge and ok and not pred["low_sample"] and status != "duda":
+                    ln, p = max(ok)
+                    if best is None or p > best["p"]:
+                        best = {"player": hist.names.get(pid, "?"), "team": team, "stat": MARKETS[mk],
+                                "line": ln, "p": round(p, 3)}
+            if stats:
+                name = hist.names.get(pid, "?")
+                rows.append((-pred["exp_min"], name, {"name": name, "last_date": pred["last_date"],
+                                                      "exp_min": pred["exp_min"],
+                                                      "low_sample": bool(pred["low_sample"]),
+                                                      "doubt": status == "duda", "stats": stats}))
+        out[side] = [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))[:max_players]]
+    return (out if (out["home"] or out["away"]) else None), best

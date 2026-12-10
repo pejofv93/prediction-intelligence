@@ -1,0 +1,88 @@
+# Prueba SIN ESCRIBIR de la sección Jugadores de la NBA (np-v1) en las fichas
+# (scripts/ops/nba_players_live.py con DRY_RUN=true). Historial en la caché de GitHub Actions (sin
+# Firestore); lee solo las fichas de la NBA de la ventana y match_preview_metrics/np-v1-NBA_backtest (si
+# no existe, calcula el backtest en memoria). 0 escrituras. Log: recuentos y memoria. Las secciones salen
+# en un artefacto cifrado con la clave pública que se pasa (RSA OAEP + AES-256), retenido 1 día. Manual.
+name: nba-players-show
+
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey_b64:
+        description: "Clave pública RSA (PEM en base64, una línea)"
+        required: true
+      dias:
+        description: "Días de la ventana (las pasadas usan 3)"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  show:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx scipy
+
+      - name: Caché de box scores (ESPN)
+        uses: actions/cache/restore@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}
+          restore-keys: nba-players-v1-
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Jugadores de la NBA sin escribir
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          DRY_RUN: "true"
+          CACHE_DIR: nba_players_cache
+          OUT_FILE: ${{ runner.temp }}/jugadores.txt
+          DIAS: ${{ inputs.dias }}
+        run: |
+          [[ "$DIAS" =~ ^[0-9]{1,2}$ ]] || { echo "dias inválido"; exit 1; }
+          python scripts/ops/nba_players_live.py
+
+      - name: Guardar caché
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}
+
+      - name: Cifrar
+        if: ${{ always() }}
+        env:
+          PUBKEY_B64: ${{ inputs.pubkey_b64 }}
+        run: |
+          [ -f "$RUNNER_TEMP/jugadores.txt" ] || { echo "sin fichero"; exit 0; }
+          mkdir -p enc
+          echo "$PUBKEY_B64" | base64 -d > "$RUNNER_TEMP/pub.pem"
+          openssl rand -hex 32 > "$RUNNER_TEMP/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/jugadores.txt" \
+            -out enc/jugadores.txt.enc -pass file:"$RUNNER_TEMP/k"
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" \
+            -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out enc/k.enc
+          shred -u "$RUNNER_TEMP/jugadores.txt" "$RUNNER_TEMP/k"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: jugadores-nba-enc
+          path: enc/
+          retention-days: 1
+          if-no-files-found: ignore

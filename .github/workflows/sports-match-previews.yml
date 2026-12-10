@@ -200,3 +200,51 @@ jobs:
             { grep -q '^done ' out.txt && grep -q '^summary: {"ok": true' out.txt; } || fallos="$fallos ${path%%\?*}:${path##*league=}"
           done
           [ -z "$fallos" ] || { echo "fallaron:$fallos"; exit 1; }
+
+  nba_players:
+    # Jugadores de la NBA (np-v1): se calculan en el runner con el historial de la caché de GitHub
+    # Actions (sin Firestore, decisión del usuario del 10-dic) y se AÑADEN a las fichas de la NBA ya
+    # escritas por el paso de baloncesto (scripts/ops/nba_players_live.py: solo los campos np_*).
+    # Sin match_preview_metrics/np-v1-NBA_backtest no escribe nada. No bloquea la pasada.
+    needs: trigger
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.programado == 'true') }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx scipy
+
+      - name: Caché de box scores (ESPN)
+        uses: actions/cache/restore@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}
+          restore-keys: nba-players-v1-
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Jugadores de la NBA (escribe solo los campos np_* de las fichas)
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          DRY_RUN: "false"
+          CACHE_DIR: nba_players_cache
+        run: python scripts/ops/nba_players_live.py
+
+      - name: Guardar caché
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}

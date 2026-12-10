@@ -790,6 +790,8 @@ def web_match(p: dict) -> dict:
         # Jugadores (pp-v1): solo fútbol masculino en la web privada (términos Highlightly). En Europa y
         # copas, solo referencia (sin ⭐: edge siempre False desde match_preview_players_ref).
         **(_pp_web_players(p) if not basket and p.get("group") != "women" else {}),
+        # Jugadores de la NBA (np-v1): los añade el runner (scripts/ops/nba_players_live.py), no Cloud Run.
+        **({"np_players": p["np_players"]} if basket and p.get("np_players") else {}),
     }
 
 

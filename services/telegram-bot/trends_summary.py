@@ -122,6 +122,10 @@ PP_NOUN = {"shots": "remates", "sot": "remates a puerta", "off": "remates fuera"
            "goals": "goles", "assists": "asistencias"}
 
 
+# Jugadores de la NBA (np-v1): nombres de estadística en la píldora.
+NP_NOUN = {"pts": "puntos", "reb": "rebotes", "ast": "asistencias", "fg3m": "triples"}
+
+
 def is_basket(p: dict) -> bool:
     return p.get("group") == "basket"
 
@@ -203,6 +207,12 @@ def player_pill_html(x: dict) -> str:
     return f"⭐ {body} · <b>{_pct(x['p'])}</b>"
 
 
+def np_pill_html(x: dict) -> str:
+    """Píldora de jugador de la NBA (np-v1): «⭐ Nombre (Equipo) más de X puntos · 72 %»."""
+    return (f"⭐ {esc(x['player'])} ({esc(x['team'])}) más de <b>{_line(x['line'])}</b> "
+            f"{NP_NOUN.get(x['stat'], x['stat'])} · <b>{_pct(x['p'])}</b>")
+
+
 def group_icon_label(p: dict) -> str:
     if p.get("group") == "cups":
         return f"🏆 {p.get('cup') or 'Copa'}"
@@ -230,6 +240,9 @@ def match_block(p: dict, pills: list[dict] | None = None) -> str:
         pp_pill = p.get("player_pill")
         if pp_pill:
             out.append(player_pill_html(pp_pill))
+    # Píldora de jugador de la NBA (np-v1): la añade el runner a la ficha; como mucho 1 por partido.
+    if is_nba(p) and p.get("np_pill"):
+        out.append(np_pill_html(p["np_pill"]))
     return "\n".join(out)
 
 

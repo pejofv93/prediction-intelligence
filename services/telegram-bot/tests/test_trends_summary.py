@@ -355,3 +355,16 @@ def test_pildora_jugador_escapa_html():
     p["player_pill"] = {"player": "Clar & Sons", "team": "Club <A>", "stat": "sot", "line": 0.5, "p": 0.65}
     txt = ts.match_block(p)
     assert "Clar &amp; Sons" in txt and "Club &lt;A&gt;" in txt
+
+
+# ── Jugadores de la NBA (np-v1, 10-dic): 1 píldora de jugador por partido, solo NBA ──
+
+def test_nba_pildora_de_jugador():
+    pill = {"player": "Ana <Uno>", "team": "Noche Uno", "stat": "pts", "line": 23.5, "p": 0.66}
+    p = {**_nba("Noche Uno", "Noche Dos", "2026-11-28", "2026-11-29T00:30:00+00:00"), "np_pill": pill}
+    text = ts.match_block(p, [])
+    assert "⭐ Ana &lt;Uno&gt; (Noche Uno) más de <b>23,5</b> puntos · <b>66 %</b>" in text
+    assert text.count("⭐") == 1
+    eur = {**_basket(), "np_pill": pill}                       # la Euroliga no la pinta (aún no hay)
+    assert "Ana" not in ts.match_block(eur, [])
+    assert "Ana" not in ts.match_block({**p, "np_pill": None}, [])

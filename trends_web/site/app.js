@@ -190,6 +190,9 @@ const STAT_NAMES = { corners: "Córners", cards: "Tarjetas", fouls: "Faltas", sh
 // Jugadores (pp-v1): mercados en orden de columna de la tabla.
 const PP_MARKETS = ["shots_player", "sot_player", "off_player", "goals_player", "assists_player"];
 const PP_MK_SHORT = { shots_player: "Rem", sot_player: "Puerta", off_player: "Fuera", goals_player: "Goles", assists_player: "Asist" };
+// Jugadores de la NBA (np-v1, np_players): puntos, rebotes, asistencias y triples.
+const NP_MARKETS = ["pts_player", "reb_player", "ast_player", "fg3m_player"];
+const NP_MK_SHORT = { pts_player: "Pts", reb_player: "Reb", ast_player: "Asist", fg3m_player: "Triples" };
 // Baloncesto (bp-v1, match_previews_basket): sus propias estadísticas, en este orden.
 const BASKET_STAT_NAMES = { pts: "Puntos", reb: "Rebotes", ast: "Asistencias", fg3m: "Triples" };
 const isBasket = (m) => m.group === "basket";
@@ -425,10 +428,10 @@ function teamSide(name, n, color, badge) {
 }
 
 // ── Sección "Jugadores" (pp-v1): tabla por equipo con hasta 5 jugadores ──────
-function ppPlayerTable(teamName, players) {
+function ppPlayerTable(teamName, players, markets = PP_MARKETS, short = PP_MK_SHORT) {
   if (!players || !players.length) return null;
   // Columnas activas: mercados que al menos un jugador tiene dato
-  const activeMks = PP_MARKETS.filter((mk) => players.some((pl) => pl.stats && pl.stats[mk]));
+  const activeMks = markets.filter((mk) => players.some((pl) => pl.stats && pl.stats[mk]));
   if (!activeMks.length) return null;
   // ¿Tiene ventaja medida? — edge es igual para todos los jugadores en el mismo partido
   const edge = (mk) => players.some((pl) => pl.stats && pl.stats[mk] && pl.stats[mk].edge);
@@ -441,31 +444,37 @@ function ppPlayerTable(teamName, players) {
             el("th", { text: "Jugador" }),
             el("th", { class: "pp-date-col", text: "Últ." }),
             ...activeMks.map((mk) => el("th", { class: "pp-stat-col" },
-              edge(mk) ? "⭐ " : null, PP_MK_SHORT[mk])))),
+              edge(mk) ? "⭐ " : null, short[mk])))),
         el("tbody", {},
           ...players.map((pl) => el("tr", { class: pl.low_sample ? "pp-low" : "" },
-            el("td", { class: "pp-name", text: pl.name }),
+            el("td", { class: "pp-name", text: pl.name + (pl.exp_min != null ? ` · ${Math.round(pl.exp_min)}'` : "") +
+                                              (pl.doubt ? " · duda" : "") }),
             el("td", { class: "pp-date muted", text: pl.last_date ? pl.last_date.slice(5) : "—" }),
             ...activeMks.map((mk) => {
               const s = pl.stats && pl.stats[mk];
               if (!s) return el("td", { class: "muted", text: "—" });
               const lineStr = `+${num(s.line)}`;
-              return el("td", { class: `pp-stat${s.edge && !pl.low_sample ? " pp-edge" : ""}`,
-                                title: `λ ${s.lam}` },
+              return el("td", { class: `pp-stat${s.edge && !pl.low_sample && !pl.doubt ? " pp-edge" : ""}`,
+                                title: s.lam != null ? `λ ${s.lam}` : `media ${num(s.mu)}` },
                 `${lineStr} · ${pct(s.p)}`);
             })))))));
 }
 
 function playerSection(m) {
-  const pp = m.pp_players;
+  const nba = isBasket(m);
+  const pp = nba ? m.np_players : m.pp_players;
   if (!pp || (!pp.home?.length && !pp.away?.length)) return null;
-  const home = ppPlayerTable(m.home, pp.home);
-  const away = ppPlayerTable(m.away, pp.away);
+  const mk = nba ? [NP_MARKETS, NP_MK_SHORT] : [PP_MARKETS, PP_MK_SHORT];
+  const home = ppPlayerTable(m.home, pp.home, ...mk);
+  const away = ppPlayerTable(m.away, pp.away, ...mk);
   if (!home && !away) return null;
   return el("section", { class: "pp-section", "aria-label": "Jugadores" },
     el("div", { class: "pp-head" },
       el("h2", { text: "Jugadores" }),
-      el("span", { class: "muted", text: (isCup(m) || isUefa(m))
+      el("span", { class: "muted", text: nba
+        ? "⭐ = ventaja medida en backtest (2024/25 a la actual) · minutos esperados · línea con el % de más más cercano " +
+          "al 50 % · fuera los lesionados de ESPN; «duda» = día a día (sin ⭐) · media al pasar el cursor"
+        : (isCup(m) || isUefa(m))
         ? "Solo referencia, sin ⭐ (sin medir en Europa ni en copas) · cada jugador con su liga y el rival con la suya · " +
           "quién juega sale de sus últimos partidos: en copa puede haber rotaciones · % de más de la línea"
         : "⭐ = ventaja medida en backtest · % de más de la línea · λ y línea al pasar el cursor" })),

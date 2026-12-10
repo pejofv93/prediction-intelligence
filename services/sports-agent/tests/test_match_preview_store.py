@@ -353,3 +353,12 @@ def test_web_lee_las_fichas_de_europa(monkeypatch):
     assert "match_previews_uefa" in seen
     assert sorted(m["group"] for m in out["matches"]) == ["men", "uefa"]
     assert out.get("avisos") is None
+
+
+def test_web_np_players_solo_en_baloncesto():
+    """Jugadores de la NBA (np-v1): web_match pasa np_players de la ficha (lo añade el runner)."""
+    sec = {"home": [{"name": "Ana", "stats": {}}], "away": []}
+    base = {**_basket_roto(), "match_id": "NBA_N2026_1", "league": "NBA", "stats": {}, "teams": {}}
+    assert st.web_match({**base, "np_players": sec})["np_players"] == sec
+    assert "np_players" not in st.web_match(base)
+    assert "np_players" not in st.web_match({**_frozen_preview(), "np_players": sec})   # el fútbol no
