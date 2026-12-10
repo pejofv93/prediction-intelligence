@@ -343,7 +343,7 @@ def player_markets(pred: dict, disp) -> dict:
         if sp is None:
             continue
         phi = disp.phi(s)
-        out[mk] = {"mu": sp["mu"], "phi": phi,
+        out[mk] = {"mu": sp["mu"], "phi": phi, "l0": math.floor(max(sp["ref_player"], 0.0)) + 0.5,
                    "lines": {ln: (nb_over(sp["mu"], phi, ln), nb_over(sp["ref_player"], phi, ln),
                                   nb_over(sp["ref_pos"], phi, ln))
                              for ln in lines_for(sp["ref_player"], s)}}
@@ -467,7 +467,9 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
     p, edge}}}: línea principal = la de P(más) más cercana al 50 % de las del backtest. Los «fuera» del
     listado de lesionados no salen. None si ningún equipo tiene jugadores.
     Píldora: como mucho 1 por partido, solo de mercados con ⭐, jugador sin muestra insuficiente ni
-    duda; en cada mercado la línea más alta con P entre PILL_MIN y PILL_MAX, y de todas la de más P."""
+    duda, y solo en la línea de la media del propio jugador (L0, la «línea del mercado»; nunca 0,5)
+    con P entre PILL_MIN y PILL_MAX; de todas, la de más P. (10-dic: con «la línea más alta entre 60 y
+    90 %», como en fútbol, salían solo líneas triviales — más de 0,5 asistencias al 88 %.)"""
     injuries = injuries or {}
     out: dict = {"home": [], "away": []}
     best = None
@@ -488,9 +490,10 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
                     continue
                 edge = labels.get(mk) == LABEL_EDGE_NAME
                 stats[mk] = {"mu": round(blk["mu"], 1), "line": ml, "p": round(probs[ml], 3), "edge": edge}
-                ok = [(ln, p) for ln, p in probs.items() if PILL_MIN <= p <= PILL_MAX]
-                if edge and ok and not pred["low_sample"] and status != "duda":
-                    ln, p = max(ok)
+                ln = blk["l0"]
+                p = probs.get(ln)
+                if (edge and p is not None and ln > 0.5 and PILL_MIN <= p <= PILL_MAX
+                        and not pred["low_sample"] and status != "duda"):
                     if best is None or p > best["p"]:
                         best = {"player": hist.names.get(pid, "?"), "team": team, "stat": MARKETS[mk],
                                 "line": ln, "p": round(p, 3)}

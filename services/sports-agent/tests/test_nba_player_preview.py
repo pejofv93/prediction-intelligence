@@ -128,3 +128,17 @@ def test_games_rs_filters_playoffs():
     g = _season(rounds=1)
     po = dict(g[0], stype=3, gid="po")
     assert [x["gid"] for x in npp.games_rs(g + [po])] == sorted(x["gid"] for x in g)
+
+
+def test_pildora_solo_en_la_linea_de_la_media_del_jugador():
+    games = _season(rounds=12)
+    hist = npp.history_from(games)
+    labels = {mk: npp.LABEL_EDGE_NAME for mk in npp.MARKETS}
+    sec, pill = npp.ficha_players(hist, npp.FixedPhi({}), labels, "N2024", "0", "1", "Cero", "Uno")
+    assert sec and len(sec["home"]) == 5
+    if pill:
+        pred = hist.predict("N2024", "home" if pill["team"] == "Cero" else "away",
+                            *(("0", "1") if pill["team"] == "Cero" else ("1", "0")), pill["player"])
+        assert pill["line"] == math.floor(pred["stats"][pill["stat"]]["ref_player"]) + 0.5 > 0.5
+        assert npp.PILL_MIN <= pill["p"] <= npp.PILL_MAX
+    assert npp.ficha_players(hist, npp.FixedPhi({}), {}, "N2024", "0", "1", "Cero", "Uno")[1] is None
