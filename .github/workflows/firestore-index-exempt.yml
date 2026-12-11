@@ -1,0 +1,46 @@
+# Exenciones de índice de un campo en Firestore (scripts/ops/firestore_index_exempt.py): quita el índice
+# automático SOLO de campos que ninguna consulta del código usa (lista fija en el script, revisada el
+# 11-dic). No borra datos. Manual. Por defecto SOLO LECTURA (lista el estado); con confirmar=APLICAR
+# quita los índices. Log: colección (sin prefijo), campo, estado y números.
+name: firestore-index-exempt
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: "APLICAR = quitar los índices (vacío = solo leer)"
+        default: ""
+      minutos:
+        description: "Tope de minutos esperando las operaciones (lo que falte, en la siguiente pasada)"
+        default: "30"
+
+permissions:
+  contents: read
+
+jobs:
+  exenciones:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Exenciones de índice
+        env:
+          CONFIRMAR: ${{ inputs.confirmar }}
+          TIME_BUDGET_MIN: ${{ inputs.minutos }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "$TIME_BUDGET_MIN" =~ ^[0-9]{1,2}$ ]] && [ "$TIME_BUDGET_MIN" -le 50 ] || { echo "minutos inválido (máx. 50)"; exit 1; }
+          TOKEN=$(gcloud auth print-access-token) PROJECT=prediction-intelligence python scripts/ops/firestore_index_exempt.py
