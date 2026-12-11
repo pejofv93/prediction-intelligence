@@ -1,0 +1,42 @@
+# Borra las 15 colecciones *_backup_* exportadas el 11-dic (scripts/ops/firestore_backup_delete.py).
+# Lista cerrada con recuentos: si algo no coincide con lo exportado, no borra nada. Sin confirmar=BORRAR
+# solo cuenta. Log: colección (sin prefijo) y números. Manual.
+name: firestore-backup-delete
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: "Escribe BORRAR para borrar (vacío = solo contar)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  borrar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Contar y borrar
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          CONFIRMAR: ${{ inputs.confirmar }}
+          PYTHONIOENCODING: utf-8
+        run: python scripts/ops/firestore_backup_delete.py
