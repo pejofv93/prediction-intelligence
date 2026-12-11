@@ -1,0 +1,80 @@
+"""Lectura por temporada (11-dic, Firestore a cuota gratis): filtro season «in» en la consulta y, si
+Firestore la rechaza, lectura como antes. Sin Firestore: iter_all y col de mentira."""
+import shared.firestore_client as fc
+from analyzers import match_preview_store as st
+from analyzers import match_preview_uefa_live as ul
+
+
+class _Snap:
+    def __init__(self, d):
+        self._d = d
+
+    def to_dict(self):
+        return self._d
+
+
+def test_season_values_texto_y_numero():
+    assert st.season_values({"2526", "2627"}) == ["2526", 2526, "2627", 2627]
+    assert st.season_values([2025]) == ["2025", 2025]
+
+
+def test_read_seasons_filtra_en_la_consulta(monkeypatch):
+    calls = []
+
+    def fake(name, where=None, **kw):
+        calls.append((name, where))
+        return iter([_Snap({"season": "2526"})])
+    monkeypatch.setattr(fc, "iter_all", fake)
+    out = st.read_seasons("hl_match_players", ("div", "==", "E0"), ["2526", 2526])
+    assert out == [{"season": "2526"}]
+    assert calls == [("hl_match_players", [("div", "==", "E0"), ("season", "in", ["2526", 2526])])]
+
+
+def test_read_seasons_si_firestore_la_rechaza_lee_como_antes(monkeypatch):
+    calls = []
+
+    def fake(name, where=None, **kw):
+        calls.append(where)
+        if isinstance(where, list):
+            raise RuntimeError("FailedPrecondition")
+        return iter([_Snap({"season": "2324"}), _Snap({"season": "2526"})])
+    monkeypatch.setattr(fc, "iter_all", fake)
+    out = st.read_seasons("hl_team_stats", ("group", "==", "uefa"), [2025])
+    assert len(out) == 2 and calls[-1] == ("group", "==", "uefa")
+
+
+def test_uefa_lee_solo_sus_temporadas(monkeypatch):
+    seen = []
+
+    def fake(name, where=None, **kw):
+        seen.append(where)
+        return iter([_Snap({"date": "2025-10-01"}), _Snap({"date": "2023-10-01"}), _Snap({"date": None})])
+    monkeypatch.setattr(fc, "iter_all", fake)
+    assert ul.hl_start_years({"2526", "2425"}) == [2024, 2025]
+    docs = ul._read_uefa_docs({"2526", "2425"})
+    assert docs == [{"date": "2025-10-01"}]                              # el filtro por fecha sigue
+    assert seen == [[("group", "==", "uefa"), ("season", "in", ["2024", 2024, "2025", 2025])]]
+
+
+def test_iter_all_acepta_varios_filtros(monkeypatch):
+    applied = []
+
+    class Q:
+        def where(self, filter=None):
+            applied.append((filter.field_path, filter.op_string, filter.value))
+            return self
+
+        def order_by(self, *a, **k):
+            return self
+
+        def limit(self, n):
+            return self
+
+        def stream(self):
+            return iter([])
+    monkeypatch.setattr(fc, "col", lambda name: Q())
+    assert list(fc.iter_all("x", where=[("a", "==", 1), ("b", "in", [2, 3])])) == []
+    assert applied == [("a", "==", 1), ("b", "in", [2, 3])]
+    applied.clear()
+    list(fc.iter_all("x", where=("a", "==", 1)))
+    assert applied == [("a", "==", 1)]

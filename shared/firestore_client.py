@@ -101,7 +101,7 @@ def async_col(name: str) -> firestore.AsyncCollectionReference:
     return get_async_client().collection(f"{COLLECTION_PREFIX}{name}")
 
 
-def iter_all(name: str, page_size: int = _ITER_ALL_PAGE_SIZE, where: tuple | None = None):
+def iter_all(name: str, page_size: int = _ITER_ALL_PAGE_SIZE, where: tuple | list | None = None):
     """
     Generador: recorre una colección ENTERA paginando por __name__, en vez de un
     único .stream() sin límite.
@@ -114,7 +114,8 @@ def iter_all(name: str, page_size: int = _ITER_ALL_PAGE_SIZE, where: tuple | Non
     siendo lineal en nº de docs, pero ya no hay una sola llamada que pueda expirar.
 
     `where`: tupla opcional (field, op, value) para un filtro de igualdad/rango
-    simple aplicado en cada página. No uses esto en vez de un filtro real y
+    simple aplicado en cada página, o lista de tuplas (solo igualdades / "in": con
+    el orden por __name__ las sirven los índices de un campo, sin índice compuesto). No uses esto en vez de un filtro real y
     selectivo cuando exista uno — es para los casos que sí necesitan barrer la
     colección completa.
 
@@ -125,8 +126,8 @@ def iter_all(name: str, page_size: int = _ITER_ALL_PAGE_SIZE, where: tuple | Non
     cursor = None
     while True:
         q = coll
-        if where is not None:
-            field, op, value = where
+        filters = [] if where is None else (list(where) if isinstance(where, list) else [where])
+        for field, op, value in filters:
             q = q.where(filter=FieldFilter(field, op, value))
         q = q.order_by("__name__").limit(page_size)
         if cursor is not None:

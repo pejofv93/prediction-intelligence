@@ -194,9 +194,15 @@ def read_id_sources() -> list[dict]:
     return ml._read_hl_matches() + league_listing_matches(d.to_dict() or {} for d in iter_all(LEAGUE_LISTING))
 
 
+def hl_start_years(seasons: set) -> list[int]:
+    """{'2526', '2425'} → [2024, 2025]: en hl_team_stats «season» es el año de inicio de Highlightly."""
+    return sorted({2000 + int(str(x)[:2]) for x in seasons if len(str(x)) == 4 and str(x).isdigit()})
+
+
 def _read_uefa_docs(seasons: set) -> list[dict]:
-    from shared.firestore_client import iter_all
-    docs = [d.to_dict() or {} for d in iter_all("hl_team_stats", where=("group", "==", "uefa"))]
+    from analyzers.match_preview_store import read_seasons, season_values
+    # Solo las temporadas que se usan (antes, el grupo uefa entero); el filtro por fecha de abajo manda.
+    docs = read_seasons("hl_team_stats", ("group", "==", "uefa"), season_values(hl_start_years(seasons)))
     return [d for d in docs if d.get("date") and mc.season_of(d["date"][:10]) in seasons]
 
 

@@ -149,6 +149,30 @@ def _pp_team_to_hl(games: list[dict], fx: list[dict]) -> dict:
     return out
 
 
+def season_values(seasons) -> list:
+    """Valores de «season» para un filtro «in»: cada temporada como texto y como número (los documentos
+    no siempre la guardan con el mismo tipo; el filtro de después en Python es el que manda)."""
+    out = []
+    for s in seasons:
+        out.append(str(s))
+        if str(s).isdigit():
+            out.append(int(s))
+    return sorted(set(out), key=lambda v: (str(v), isinstance(v, int)))
+
+
+def read_seasons(collection: str, base: tuple, seasons: list) -> list[dict]:
+    """Documentos de `collection` con el filtro `base` y season in `seasons` (lectura de Firestore solo de
+    esas temporadas: antes se leía la colección entera del filtro y se tiraba el resto, 11-dic). Si
+    Firestore rechaza la consulta, se lee como antes (base sola) y el que llama filtra."""
+    from shared.firestore_client import iter_all
+    try:
+        return [s.to_dict() or {} for s in iter_all(collection, where=[base, ("season", "in", seasons)])]
+    except Exception as exc:
+        logger.warning("read_seasons %s: consulta por temporada rechazada (%s); se lee entera",
+                       collection, type(exc).__name__)
+        return [s.to_dict() or {} for s in iter_all(collection, where=base)]
+
+
 def _pp_load(fx: list[dict], now: datetime):
     """Carga hl_match_players, construye History y mapeo (div, equipo)→hl_id.
     Devuelve (hist, names, hl_of, labels) o (None, None, None, None) si no hay datos o sin ⭐."""
@@ -169,8 +193,7 @@ def _pp_load(fx: list[dict], now: datetime):
     recent = set(str(s) for s in pp.RECENT_SEASONS)
     docs = []
     for div in fixture_divs:
-        for snap in iter_all("hl_match_players", where=("div", "==", div)):
-            d = snap.to_dict() or {}
+        for d in read_seasons("hl_match_players", ("div", "==", div), season_values(recent)):
             if str(d.get("season", "")) in recent:
                 docs.append(d)
     if not docs:
