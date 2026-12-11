@@ -601,15 +601,32 @@ def _has_upcoming_matches_for_league(league_code: str, within_hours: int) -> boo
         return False
 
 
+_WEIGHTS_DOC_CACHE: dict = {}          # {"ts": monotonic, "data": dict | None}
+_WEIGHTS_DOC_TTL = 600                 # 10 min: los pesos solo cambian con el aprendizaje de las 02:00
+
+
+def _current_weights_doc() -> dict | None:
+    """model_weights/current con caché en memoria de _WEIGHTS_DOC_TTL (11-dic, Firestore a cuota gratis:
+    load_weights y _get_weights_version lo leían por cada partido, ~190 lecturas por pasada de analyze).
+    None si no existe. Lanza si Firestore falla (los llamadores ya lo capturan); un fallo no se guarda."""
+    now = _time_mod.monotonic()
+    hit = _WEIGHTS_DOC_CACHE.get("ts")
+    if hit is not None and now - hit < _WEIGHTS_DOC_TTL:
+        return _WEIGHTS_DOC_CACHE["data"]
+    doc = col("model_weights").document("current").get()
+    data = doc.to_dict() if doc.exists else None
+    _WEIGHTS_DOC_CACHE.update(ts=now, data=data)
+    return data
+
+
 def load_weights() -> dict:
     """
-    Lee doc 'current' de Firestore model_weights.
+    Lee doc 'current' de Firestore model_weights (con caché de 10 min).
     Si no existe, usa DEFAULT_WEIGHTS de config.py.
     """
     try:
-        doc = col("model_weights").document("current").get()
-        if doc.exists:
-            data = doc.to_dict()
+        data = _current_weights_doc()
+        if data is not None:
             weights = data.get("weights", {})
             # Verificar que tiene las cuatro claves necesarias
             if all(k in weights for k in DEFAULT_WEIGHTS):
@@ -3567,9 +3584,9 @@ async def _generate_poisson_signal(
 def _get_weights_version() -> int:
     """Lee la version actual de model_weights. Devuelve 0 si no existe."""
     try:
-        doc = col("model_weights").document("current").get()
-        if doc.exists:
-            return int(doc.to_dict().get("version", 0))
+        data = _current_weights_doc()
+        if data is not None:
+            return int(data.get("version", 0))
     except Exception:
         pass
     return 0
