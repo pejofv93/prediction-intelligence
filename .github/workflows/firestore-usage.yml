@@ -1,6 +1,9 @@
-# SOLO LECTURA (manual, sin cron): uso diario de Firestore (lecturas, escrituras, borrados y tamaño)
-# de Cloud Monitoring, para comprobar que una carga nueva cabe en la cuota gratuita
-# (scripts/ops/firestore_usage.py). Log: nombres de métrica, días y números. No escribe nada.
+# SOLO LECTURA (manual, sin cron). No escribe nada.
+#  - uso: uso diario de Firestore (lecturas, escrituras, borrados y tamaño) de Cloud Monitoring, para
+#    comprobar que una carga nueva cabe en la cuota gratuita (scripts/ops/firestore_usage.py).
+#  - desglose: lecturas por proceso (workflows de GitHub y peticiones a Cloud Run), por método, y tamaño
+#    estimado por colección con muestra (scripts/ops/firestore_breakdown.py; unas miles de lecturas).
+# Log: nombres de métrica, colección, campo y workflow, días y números.
 name: firestore-usage
 
 on:
@@ -9,14 +12,21 @@ on:
       days:
         description: "Días hacia atrás (máx. 30)"
         default: "8"
+      modo:
+        description: "uso o desglose"
+        default: "uso"
+      partes:
+        description: "desglose: partes 1,2,3,4 (procesos, métodos, colecciones, índices)"
+        default: "1,2,3,4"
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   consultar:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -32,9 +42,26 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
 
       - name: Uso diario de Firestore
+        if: inputs.modo == 'uso'
         env:
           DAYS: ${{ inputs.days }}
           PYTHONIOENCODING: utf-8
         run: |
           [[ "$DAYS" =~ ^[0-9]{1,2}$ ]] && [ "$DAYS" -le 30 ] || { echo "days inválido"; exit 1; }
           TOKEN=$(gcloud auth print-access-token) PROJECT=prediction-intelligence python scripts/ops/firestore_usage.py
+
+      - name: Desglose de lecturas y tamaño
+        if: inputs.modo == 'desglose'
+        env:
+          DAYS: ${{ inputs.days }}
+          PARTS: ${{ inputs.partes }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "$DAYS" =~ ^[0-9]{1,2}$ ]] && [ "$DAYS" -le 30 ] || { echo "days inválido"; exit 1; }
+          [[ "$PARTS" =~ ^[1-4](,[1-4])*$ ]] || { echo "partes inválido"; exit 1; }
+          pip install -q google-cloud-firestore
+          TOKEN=$(gcloud auth print-access-token) PROJECT=prediction-intelligence python scripts/ops/firestore_breakdown.py
