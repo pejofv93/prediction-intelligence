@@ -117,24 +117,28 @@ def reads_per_minute(start: datetime, end: datetime) -> dict[datetime, float]:
 
 
 def gh_runs(start: datetime) -> list[tuple[str, datetime, datetime]]:
+    """Ejecuciones de GitHub día a día (la API corta cada búsqueda en 1.000 resultados)."""
     if not (GH_TOKEN and GH_REPO):
         print("  sin GH_TOKEN/GH_REPO: no se cruzan los workflows")
         return []
-    out, page = [], 1
-    created = start.strftime(">=%Y-%m-%dT%H:%M:%SZ")
-    while page <= 30:
-        url = (f"https://api.github.com/repos/{GH_REPO}/actions/runs?per_page=100&page={page}&"
-               + urllib.parse.urlencode({"created": created}))
-        d = _get(url, GH_TOKEN, {"Accept": "application/vnd.github+json"})
-        runs = d.get("workflow_runs", [])
-        for r in runs:
-            if not r.get("run_started_at") or not r.get("updated_at"):
-                continue
-            name = (r.get("path") or r.get("name") or "?").split("/")[-1].split("@")[0]
-            out.append((f"GH {name}", _ts(r["run_started_at"]), _ts(r["updated_at"])))
-        if len(runs) < 100:
-            break
-        page += 1
+    out = []
+    day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = datetime.now(timezone.utc)
+    while day <= end:
+        created = f"{day:%Y-%m-%dT%H:%M:%SZ}..{day + timedelta(days=1) - timedelta(seconds=1):%Y-%m-%dT%H:%M:%SZ}"
+        for page in range(1, 11):
+            url = (f"https://api.github.com/repos/{GH_REPO}/actions/runs?per_page=100&page={page}&"
+                   + urllib.parse.urlencode({"created": created}))
+            d = _get(url, GH_TOKEN, {"Accept": "application/vnd.github+json"})
+            runs = d.get("workflow_runs", [])
+            for r in runs:
+                if not r.get("run_started_at") or not r.get("updated_at"):
+                    continue
+                name = (r.get("path") or r.get("name") or "?").split("/")[-1].split("@")[0]
+                out.append((f"GH {name}", _ts(r["run_started_at"]), _ts(r["updated_at"])))
+            if len(runs) < 100:
+                break
+        day += timedelta(days=1)
     return out
 
 
@@ -195,6 +199,10 @@ def part1() -> None:
     shared_min: dict[str, float] = defaultdict(float)
     for m, v in per_min.items():
         names = active.get(m)
+        # Prioridad: si en ese minuto hay peticiones a Cloud Run, las lecturas son suyas (los
+        # workflows que solo llaman a Cloud Run no leen); si no, de los workflows activos.
+        if names and any(n.startswith("CR ") for n in names):
+            names = {n for n in names if n.startswith("CR ")}
         if not names:
             by_proc["(sin proceso detectado)"] += v
             continue
@@ -311,12 +319,13 @@ def part3() -> None:
         try:
             n = int(c.count().get()[0][0].value)
         except Exception as e:
-            print(f"  {shown}: count falló ({type(e).__name__})")
+            print(f"  {shown}: count falló ({type(e).__name__}: {str(e)[:80]})")
             continue
-        half = max(1, SAMPLE // 2)
-        docs = list(c.order_by("__name__").limit(half).stream())
-        if n > half:
-            docs += list(c.order_by("__name__", direction=firestore.Query.DESCENDING).limit(half).stream())
+        try:
+            docs = list(c.limit(SAMPLE).stream())
+        except Exception as e:
+            print(f"  {shown}: muestra falló ({type(e).__name__})")
+            docs = []
         data_b = idx_b = 0
         by_field: dict = defaultdict(int)
         for i, d in enumerate(docs):
@@ -327,7 +336,11 @@ def part3() -> None:
                 key = k if NAME_OK.match(k) else "<dinámico>"
                 _index_size(name_size, k, v, by_field, key)
             if i < 3:  # subcolecciones (1 lectura por llamada)
-                for sc in d.reference.collections():
+                try:
+                    scs = list(d.reference.collections())
+                except Exception:
+                    scs = []
+                for sc in scs:
                     subcols[f"{shown}/{sc.id if NAME_OK.match(sc.id) else '<dinámico>'}"] += 1
         idx_b = sum(by_field.values())
         k = n / len(docs) if docs else 0
@@ -391,7 +404,7 @@ def main() -> int:
             try:
                 fn()
             except Exception as e:
-                print(f"  parte {p} falló: {type(e).__name__}")
+                print(f"  parte {p} falló: {type(e).__name__}: {str(e)[:120]}")
     return 0
 
 
