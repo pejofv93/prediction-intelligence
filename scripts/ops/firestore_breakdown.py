@@ -197,8 +197,17 @@ def part1() -> None:
             m += timedelta(minutes=1)
     by_proc: dict[str, float] = defaultdict(float)
     shared_min: dict[str, float] = defaultdict(float)
+    # Lecturas que la prioridad da a Cloud Run en minutos en que también corría un workflow
+    # (p. ej. analyze en el runner llamando a /send-alert): {proceso CR: {workflow: lecturas}}.
+    hidden: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for m, v in per_min.items():
         names = active.get(m)
+        gh_here = {n for n in names or () if n.startswith("GH ")}
+        cr_here = {n for n in names or () if n.startswith("CR ")}
+        if gh_here and cr_here:
+            for c in cr_here:
+                for g in gh_here:
+                    hidden[c][g] += v / len(cr_here) / len(gh_here)
         # Prioridad: si en ese minuto hay peticiones a Cloud Run, las lecturas son suyas (los
         # workflows que solo llaman a Cloud Run no leen); si no, de los workflows activos.
         if names and any(n.startswith("CR ") for n in names):
@@ -219,6 +228,12 @@ def part1() -> None:
               f"{runs_count.get(n, 0) / DAYS:>9.1f} {share:>10.0%}")
     rest = sum(v for v in by_proc.values() if v / DAYS < 50)
     print(f"  {'(resto, < 50 lecturas/día cada uno)':58} {_fmt(rest / DAYS):>11}")
+    print("  Atribuidas a Cloud Run en minutos con un workflow corriendo a la vez (lect./día):")
+    for c, _ in sorted(by_proc.items(), key=lambda x: -x[1])[:8]:
+        if c not in hidden:
+            continue
+        top = sorted(hidden[c].items(), key=lambda x: -x[1])[:4]
+        print(f"    {c[:46]:46} " + " · ".join(f"{g[3:]} {_fmt(x / DAYS)}" for g, x in top))
     # horas del día (media) para ver los picos
     by_hour = defaultdict(float)
     for m, v in per_min.items():
