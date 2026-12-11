@@ -193,3 +193,29 @@ def test_permiso_denegado_no_reintenta(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert h.broken and h.lost == 250 and h._logger.calls == 1 and not waits
     assert "código PERMISSION_DENIED, motivo IAM_PERMISSION_DENIED" in out
+
+
+# ── Contador de lecturas de Firestore (11-dic, cuota gratis) ──
+
+def test_contador_de_lecturas_por_coleccion(monkeypatch):
+    import job_runner as jr
+    from google.cloud.firestore_v1 import document, query
+
+    monkeypatch.setenv("FIRESTORE_COLLECTION_PREFIX", "pre_")
+    jr.READS.clear()
+    monkeypatch.setattr(query.Query, "stream", lambda self, *a, **k: iter([1, 2, 3]))
+    monkeypatch.setattr(document.DocumentReference, "get", lambda self, *a, **k: "snap")
+    jr.install_read_counter()
+
+    class Parent:
+        id = "pre_team_stats"
+    q = query.Query.__new__(query.Query)
+    q._parent = Parent()
+    assert list(query.Query.stream(q)) == [1, 2, 3]
+    ref = document.DocumentReference.__new__(document.DocumentReference)
+    ref._path = ("pre_team_elo", "x")
+    assert document.DocumentReference.get(ref) == "snap"
+    assert jr.READS == {"team_stats": 3, "team_elo": 1}
+    assert jr.reads_report() == "lecturas de Firestore: 4 documentos; por colección: team_stats=3, team_elo=1"
+    assert jr._coll_name("pre_Raro-Id") == "<otra>"
+    jr.READS.clear()

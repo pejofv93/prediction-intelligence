@@ -259,6 +259,88 @@ class CloudLoggingHandler(logging.Handler):
                 + (f"; la mayor perdida: {self.max_lost_chars} caracteres" if self.lost else ""))
 
 
+READS: Counter = Counter()   # documentos leídos de Firestore por colección (11-dic, cuota gratis)
+
+
+def _coll_name(path_id: str) -> str:
+    """Nombre de la colección sin el prefijo de entorno (el log es público: nada de valores)."""
+    prefix = os.environ.get("FIRESTORE_COLLECTION_PREFIX", "")
+    name = path_id[len(prefix):] if prefix and path_id.startswith(prefix) else path_id
+    return name if re.match(r"^[a-z_][a-z0-9_]{0,40}$", name) else "<otra>"
+
+
+def install_read_counter() -> None:
+    """Cuenta los documentos que devuelve Firestore (lo que se factura como lecturas) por
+    colección: Query.stream, DocumentReference.get y Client.get_all, síncronos y asíncronos.
+    Solo cuenta; no cambia lo que se lee."""
+    from google.cloud.firestore_v1 import async_document, async_query, base_client, document, query
+    from google.cloud.firestore_v1.async_client import AsyncClient
+    from google.cloud.firestore_v1.client import Client
+
+    def q_name(q) -> str:
+        parent = getattr(q, "_parent", None)
+        return _coll_name(getattr(parent, "id", "") or "<otra>")
+
+    def doc_name(ref) -> str:
+        parts = getattr(ref, "_path", ()) or ()
+        return _coll_name(parts[-2] if len(parts) >= 2 else "<otra>")
+
+    orig_stream = query.Query.stream
+
+    def stream(self, *a, **k):
+        name = q_name(self)
+        for snap in orig_stream(self, *a, **k):
+            READS[name] += 1
+            yield snap
+    query.Query.stream = stream
+
+    orig_astream = async_query.AsyncQuery.stream
+
+    async def astream(self, *a, **k):
+        name = q_name(self)
+        async for snap in orig_astream(self, *a, **k):
+            READS[name] += 1
+            yield snap
+    async_query.AsyncQuery.stream = astream
+
+    orig_get = document.DocumentReference.get
+
+    def get(self, *a, **k):
+        READS[doc_name(self)] += 1
+        return orig_get(self, *a, **k)
+    document.DocumentReference.get = get
+
+    orig_aget = async_document.AsyncDocumentReference.get
+
+    async def aget(self, *a, **k):
+        READS[doc_name(self)] += 1
+        return await orig_aget(self, *a, **k)
+    async_document.AsyncDocumentReference.get = aget
+
+    orig_get_all = Client.get_all
+
+    def get_all(self, references, *a, **k):
+        for snap in orig_get_all(self, references, *a, **k):
+            READS[doc_name(snap.reference)] += 1
+            yield snap
+    Client.get_all = get_all
+
+    orig_aget_all = AsyncClient.get_all
+
+    async def aget_all(self, references, *a, **k):
+        async for snap in orig_aget_all(self, references, *a, **k):
+            READS[doc_name(snap.reference)] += 1
+            yield snap
+    AsyncClient.get_all = aget_all
+    del base_client
+
+
+def reads_report() -> str:
+    total = sum(READS.values())
+    top = ", ".join(f"{k}={v}" for k, v in READS.most_common(25))
+    return f"lecturas de Firestore: {total} documentos; por colección: {top or 'ninguna'}"
+
+
 _CLOUD: list = []        # [(QueueListener, CloudLoggingHandler)] si Cloud Logging está activo
 
 
@@ -308,6 +390,10 @@ def main(argv: list[str]) -> int:
                                      os.environ.get("GOOGLE_CLOUD_PROJECT"))
     # Tras configurar los handlers: el basicConfig de main.py ya no añade el de consola.
     import main as svc
+    try:
+        install_read_counter()
+    except Exception as exc:          # el contador nunca para el trabajo
+        print(f"contador de lecturas no disponible ({type(exc).__name__})", flush=True)
 
     async def _run() -> None:
         await getattr(svc, JOBS[job])()
@@ -333,6 +419,7 @@ def main(argv: list[str]) -> int:
         line = clh.report()
         if line:
             print(line, flush=True)
+    print(reads_report(), flush=True)
     print("avisos y errores por módulo: "
           + (", ".join(f"{lvl} {name}={n}" for (lvl, name), n in sorted(pub_filter.counts.items()))
              or "ninguno"), flush=True)
