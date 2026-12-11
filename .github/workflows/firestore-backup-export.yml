@@ -1,0 +1,64 @@
+# Exporta las colecciones de copia (*_backup_*) de Firestore a JSONL comprimido
+# (scripts/ops/firestore_backup_export.py), SOLO LECTURA: no borra nada. El resultado se cifra con la
+# clave pública que se pasa (RSA OAEP + AES-256) y se sube como artefacto retenido 3 días, para bajarlo
+# al PC. Log: colección (sin prefijo) y números. Manual.
+name: firestore-backup-export
+
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey_b64:
+        description: "Clave pública RSA (PEM en base64, una línea)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  exportar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Exportar (solo lectura)
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          OUT_DIR: ${{ runner.temp }}/backup_export
+          PYTHONIOENCODING: utf-8
+        run: python scripts/ops/firestore_backup_export.py
+
+      - name: Cifrar
+        env:
+          PUBKEY_B64: ${{ inputs.pubkey_b64 }}
+        run: |
+          mkdir -p enc
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/copias.tar" backup_export
+          echo "$PUBKEY_B64" | base64 -d > "$RUNNER_TEMP/pub.pem"
+          openssl rand -hex 32 > "$RUNNER_TEMP/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/copias.tar" \
+            -out enc/copias.tar.enc -pass file:"$RUNNER_TEMP/k"
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" \
+            -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out enc/k.enc
+          shred -u "$RUNNER_TEMP/copias.tar" "$RUNNER_TEMP/k"
+          rm -rf "$RUNNER_TEMP/backup_export"
+          ls -l enc | awk 'NR>1{print $5, $9}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: copias-firestore-enc
+          path: enc/
+          retention-days: 3
