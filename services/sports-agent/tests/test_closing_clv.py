@@ -89,8 +89,9 @@ def _run(monkeypatch, alerts, rows, dry_run=False):
         def document(self, i):
             return _Ref(i)
 
-    monkeypatch.setattr(fc, "iter_all",
-                        lambda name, where=None: [_Doc(f"d{i}", a) for i, a in enumerate(alerts)])
+    import learner.sent_alerts_reader as sar
+    monkeypatch.setattr(sar, "recent_sports_alerts",
+                        lambda now=None, days=None: [(f"d{i}", a) for i, a in enumerate(alerts)])
     monkeypatch.setattr(fc, "col", lambda name: _Col())
     monkeypatch.setattr(mf, "map_team", _map)
 

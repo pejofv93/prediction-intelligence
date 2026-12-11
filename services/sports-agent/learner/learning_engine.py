@@ -1922,7 +1922,6 @@ async def grade_sent_alerts(max_age_days: int = 30) -> dict:
     Tenis queda pendiente: no hay fuente de resultados de tenis (match_results es fútbol).
     Devuelve un resumen. Nunca lanza.
     """
-    from shared.firestore_client import iter_all
 
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=max_age_days)
@@ -1931,8 +1930,8 @@ async def grade_sent_alerts(max_age_days: int = 30) -> dict:
 
     pending: list[tuple[str, dict]] = []
     try:
-        for doc in iter_all("alerts_sent", where=("type", "in", SPORTS_GRADED_TYPES)):
-            data = doc.to_dict() or {}
+        from learner.sent_alerts_reader import recent_sports_alerts
+        for doc_id, data in recent_sports_alerts(now):
             if data.get("result") is not None:
                 continue
             if str(data.get("sport") or "").lower() in ("basketball", "nba"):
@@ -1941,14 +1940,14 @@ async def grade_sent_alerts(max_age_days: int = 30) -> dict:
                     continue
                 correct = None if res == "push" else res
                 try:
-                    col("alerts_sent").document(doc.id).update({
+                    col("alerts_sent").document(doc_id).update({
                         "result": "push" if res == "push" else ("win" if res else "loss"),
                         "correct": correct, "graded_at": now, "graded_from": "predictions",
                     })
                     summary["graduados"] += 1
                     summary["aciertos"] += int(correct is True)
                 except Exception:
-                    logger.error("grade_sent_alerts: error escribiendo %s", doc.id, exc_info=True)
+                    logger.error("grade_sent_alerts: error escribiendo %s", doc_id, exc_info=True)
                 continue
             if str(data.get("sport") or "football").lower() != "football":
                 summary["sin_fuente"] += 1
@@ -1963,7 +1962,7 @@ async def grade_sent_alerts(max_age_days: int = 30) -> dict:
                 md = None
             if md is not None and (md > now - _FILTER_BLOCK_GRADE_DELAY or md < cutoff):
                 continue  # aún no ha terminado, o demasiado antiguo para tener resultado
-            pending.append((doc.id, data))
+            pending.append((doc_id, data))
     except Exception:
         logger.error("grade_sent_alerts: error leyendo alerts_sent", exc_info=True)
         return summary

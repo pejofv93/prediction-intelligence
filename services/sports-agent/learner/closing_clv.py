@@ -141,15 +141,15 @@ async def _download(client: httpx.AsyncClient, season: str, div: str) -> list[di
 
 async def run_closing_clv(dry_run: bool = False, now: datetime | None = None) -> dict:
     from collectors.match_fixtures import map_team
-    from shared.firestore_client import col, iter_all
+    from shared.firestore_client import col
 
     now = now or datetime.now(timezone.utc)
     summary = {"pendientes": 0, "con_cierre": 0, "sin_fila_aun": 0, "sin_cierre": 0,
                "liga_sin_csv": 0, "seleccion_desconocida": 0, "dry_run": dry_run}
     todo: dict[tuple[str, str], list[tuple[str, dict]]] = defaultdict(list)
     try:
-        for doc in iter_all("alerts_sent", where=("type", "in", SPORTS_GRADED_TYPES)):
-            d = doc.to_dict() or {}
+        from learner.sent_alerts_reader import recent_sports_alerts
+        for doc_id, d in recent_sports_alerts(now):
             if str(d.get("sport") or "football").lower() not in ("football", "soccer"):
                 continue
             if (d.get("market_type") or "h2h") != "h2h" or d.get("clv_close") is not None \
@@ -164,7 +164,7 @@ async def run_closing_clv(dry_run: bool = False, now: datetime | None = None) ->
                 summary["liga_sin_csv"] += 1
                 continue
             summary["pendientes"] += 1
-            todo[(div, season_code(md))].append((doc.id, d))
+            todo[(div, season_code(md))].append((doc_id, d))
     except Exception:
         logger.error("closing_clv: error leyendo alerts_sent", exc_info=True)
         return summary

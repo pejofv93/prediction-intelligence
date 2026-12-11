@@ -33,8 +33,8 @@ def test_baloncesto_copia_resultado_de_predictions(monkeypatch):
         c.document.side_effect = document
         return c
 
-    import shared.firestore_client as fc
-    monkeypatch.setattr(fc, "iter_all", lambda *a, **k: sent)
+    import learner.sent_alerts_reader as sar
+    monkeypatch.setattr(sar, "recent_sports_alerts", lambda *a, **k: [(d.id, d.to_dict()) for d in sent])
     monkeypatch.setattr(le, "col", col)
     summary = asyncio.run(le.grade_sent_alerts())
     assert writes["s1"]["result"] == "win" and writes["s1"]["correct"] is True
