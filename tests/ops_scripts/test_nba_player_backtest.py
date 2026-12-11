@@ -50,3 +50,30 @@ def test_informe_y_documento_solo_agregados():
     assert set(doc["labels"]) == set(nb.npp.MARKETS) and doc["recent_seasons"] == ["N2025", "N2026"]
     for v in ("00", "10", "T0"):                                # nada de jugadores ni equipos
         assert f"'{v}'" not in repr(doc)
+
+
+def test_fill_season_eur_con_429_y_temporada_completa(tmp_path, monkeypatch):
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "test")          # shared.config lo exige al importar
+    from test_nba_player_preview import _eur_box, _eur_game
+    feed = [_eur_game(code=1), _eur_game(code=2)]
+    calls, waits = [], []
+    first_429 = {"done": False}
+
+    def fetch(url):
+        calls.append(url)
+        if "people" in url:
+            return {"data": [{"person": {"code": "101"}, "positionName": "Guard"}]}, None
+        if "gamecode=2" in url and not first_429["done"]:
+            first_429["done"] = True
+            return None, 5
+        return _eur_box(), None
+
+    c = Counter()
+    games = nb.fill_season_eur(str(tmp_path), "E2025", 1e18, c, fetch_feed=lambda s: feed, fetch=fetch,
+                               sleep=waits.append)
+    assert sorted(games) == ["1", "2"] and c["429"] == 1 and 5 in waits and c["boxscore"] == 3
+    _, state = nb.load_season(str(tmp_path), "E2025")
+    assert state["complete"] is True
+    calls.clear()
+    nb.fill_season_eur(str(tmp_path), "E2025", 1e18, Counter(), fetch_feed=lambda s: 1 / 0, fetch=fetch)
+    assert calls == []                                          # completa: ni feed ni boxscores

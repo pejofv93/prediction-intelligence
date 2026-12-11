@@ -142,3 +142,45 @@ def test_pildora_solo_en_la_linea_de_la_media_del_jugador():
         assert pill["line"] == math.floor(pred["stats"][pill["stat"]]["ref_player"]) + 0.5 > 0.5
         assert npp.PILL_MIN <= pill["p"] <= npp.PILL_MAX
     assert npp.ficha_players(hist, npp.FixedPhi({}), {}, "N2024", "0", "1", "Cero", "Uno")[1] is None
+
+
+# ── Euroliga ──
+
+def _eur_box(home_pts=80, away_pts=75):
+    def ps(prefix, pts):
+        rows = [{"Player_ID": f"P{prefix}01   ", "Player": "LARGO, ANA", "IsStarter": 1, "IsPlaying": 0,
+                 "Minutes": "30:10", "Points": pts - 10, "TotalRebounds": 5, "Assistances": 3, "FieldGoalsMade3": 2},
+                {"Player_ID": f"P{prefix}02", "Player": "CORTO, BEA", "IsStarter": 0, "IsPlaying": 1,
+                 "Minutes": "12:00", "Points": 10, "TotalRebounds": 1, "Assistances": 0, "FieldGoalsMade3": 0},
+                {"Player_ID": f"P{prefix}03", "Player": "BANCO, CECI", "IsStarter": 0, "IsPlaying": 0,
+                 "Minutes": "DNP", "Points": 0, "TotalRebounds": 0, "Assistances": 0, "FieldGoalsMade3": 0}]
+        return {"PlayersStats": rows, "totr": {"Points": pts}}
+    return {"Stats": [ps("9", away_pts), ps("1", home_pts)]}       # el local no siempre va primero
+
+
+def _eur_game(code=7, status="result", phase="RS"):
+    return {"code": code, "status": status, "date": "2025-10-02T18:00:00.000Z", "season": {"code": "E2025"},
+            "phaseType": {"code": phase}, "home": {"code": "AAA", "score": 80}, "away": {"code": "BBB", "score": 75}}
+
+
+def test_game_from_eur():
+    rec, why = npp.game_from_eur(_eur_game(), _eur_box(), {"101": "G", "102": "C"})
+    assert why is None and rec["gid"] == "7" and rec["stype"] == 2 and rec["date"] == "2025-10-02"
+    h = rec["home"]
+    assert h["tid"] == "AAA" and [p["pid"] for p in h["players"]] == ["101", "102"]      # sin el DNP
+    assert h["players"][0] == {"pid": "101", "name": "Ana Largo", "pos": "G", "start": True, "min": 30,
+                               "pts": 70, "reb": 5, "ast": 3, "fg3m": 2}
+    assert rec["away"]["players"][0]["pts"] == 65
+    assert npp.game_from_eur(_eur_game(phase="PO"), _eur_box(), {})[0]["stype"] == 3
+    assert npp.game_from_eur(_eur_game(status="confirmed"), _eur_box(), {}) == (None, "no_terminado")
+    assert npp.game_from_eur(_eur_game(), _eur_box(81, 75), {}) == (None, "puntos_no_cuadran")
+
+
+def test_eur_positions_y_temporadas():
+    people = {"data": [{"person": {"code": "008811"}, "positionName": "Center"},
+                       {"person": {"code": "007200"}, "positionName": "Guard"},
+                       {"person": {"code": "1"}, "positionName": None}]}
+    assert npp.eur_positions(people) == {"008811": "C", "007200": "G"}
+    assert npp.prev_season("E2025") == "E2024" and npp.prev_season("N2025") == "N2024"
+    assert npp.seasons_of("EUR")["all"] == ("E2023", "E2024", "E2025", "E2026")
+    assert npp.metrics_doc("EUR") == "np-v1-EUR_backtest"

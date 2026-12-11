@@ -1,4 +1,4 @@
-# Prueba SIN ESCRIBIR de la sección Jugadores de la NBA (np-v1) en las fichas
+# Prueba SIN ESCRIBIR de la sección Jugadores de la NBA o de la Euroliga (np-v1, input liga) en las fichas
 # (scripts/ops/nba_players_live.py con DRY_RUN=true). Historial en la caché de GitHub Actions (sin
 # Firestore); lee solo las fichas de la NBA de la ventana y match_preview_metrics/np-v1-NBA_backtest (si
 # no existe, calcula el backtest en memoria). 0 escrituras. Log: recuentos y memoria. Las secciones salen
@@ -8,6 +8,9 @@ name: nba-players-show
 on:
   workflow_dispatch:
     inputs:
+      liga:
+        description: "NBA o EUR (Euroliga)"
+        default: "NBA"
       pubkey_b64:
         description: "Clave pública RSA (PEM en base64, una línea)"
         required: true
@@ -32,25 +35,31 @@ jobs:
       - name: Install dependencies
         run: pip install google-cloud-firestore httpx scipy
 
-      - name: Caché de box scores (ESPN)
+      - name: Liga
+        env:
+          LIGA: ${{ inputs.liga }}
+        run: '[[ "$LIGA" == "NBA" || "$LIGA" == "EUR" ]] || { echo "liga inválida"; exit 1; }'
+
+      - name: Caché de box scores
         uses: actions/cache/restore@v4
         with:
-          path: nba_players_cache
-          key: nba-players-v1-${{ github.run_id }}
-          restore-keys: nba-players-v1-
+          path: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}_players_cache
+          key: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}-players-v1-${{ github.run_id }}
+          restore-keys: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}-players-v1-
 
       - name: Auth GCP
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-      - name: Jugadores de la NBA sin escribir
+      - name: Jugadores sin escribir
         env:
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
           FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
           PYTHONIOENCODING: utf-8
           DRY_RUN: "true"
-          CACHE_DIR: nba_players_cache
+          CACHE_DIR: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}_players_cache
+          LEAGUE: ${{ inputs.liga }}
           OUT_FILE: ${{ runner.temp }}/jugadores.txt
           DIAS: ${{ inputs.dias }}
         run: |
@@ -61,8 +70,8 @@ jobs:
         if: ${{ always() }}
         uses: actions/cache/save@v4
         with:
-          path: nba_players_cache
-          key: nba-players-v1-${{ github.run_id }}
+          path: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}_players_cache
+          key: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}-players-v1-${{ github.run_id }}
 
       - name: Cifrar
         if: ${{ always() }}
@@ -82,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
-          name: jugadores-nba-enc
+          name: jugadores-enc
           path: enc/
           retention-days: 1
           if-no-files-found: ignore

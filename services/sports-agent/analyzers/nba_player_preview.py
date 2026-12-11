@@ -63,11 +63,28 @@ EVAL_SEASONS = ("N2024", "N2025", "N2026")
 RECENT_SEASONS = ("N2025", "N2026")
 WARMUP_SEASONS = ("N2023",)
 SEASONS = WARMUP_SEASONS + EVAL_SEASONS
+# Euroliga (10-dic, decisión del usuario: la misma regla de ⭐ que la NBA): 2023-24 de calentamiento,
+# se evalúan 2024-25 a la actual y las dos últimas juntas no pueden salir peor que las referencias.
+LEAGUE_SEASONS = {
+    "NBA": {"warmup": WARMUP_SEASONS, "eval": EVAL_SEASONS, "recent": RECENT_SEASONS},
+    "EUR": {"warmup": ("E2023",), "eval": ("E2024", "E2025", "E2026"), "recent": ("E2025", "E2026")},
+}
+
+
+def seasons_of(league: str) -> dict:
+    c = LEAGUE_SEASONS[league]
+    return {**c, "all": c["warmup"] + c["eval"]}
+
+
+def metrics_doc(league: str) -> str:
+    """match_preview_metrics/np-v1-{liga}_backtest."""
+    return f"{MODEL_VERSION}-{league}_backtest"
 
 
 def prev_season(s: str) -> str:
-    """'N2025' → 'N2024'."""
-    return f"N{int(s[1:]) - 1}"
+    """'N2025' → 'N2024'; 'E2025' → 'E2024'."""
+    head = s.rstrip("0123456789")
+    return f"{head}{int(s[len(head):]) - 1}"
 
 
 # ── ESPN summary → registro compacto ───────────────────────────────────────────
@@ -356,7 +373,8 @@ def games_rs(records: Iterable[dict]) -> list[dict]:
     return sorted(out, key=lambda g: (g["date"], g["gid"]))
 
 
-def backtest_rows(games: list[dict], eval_seasons: Iterable[str] = EVAL_SEASONS) -> tuple[list, list, dict, dict]:
+def backtest_rows(games: list[dict], eval_seasons: Iterable[str] = EVAL_SEASONS,
+                  league: str = LEAGUE) -> tuple[list, list, dict, dict]:
     """Walk-forward por día. Filas (temporada, liga, mercado, línea, y, p_ref, p_modelo, partido)
     frente a la media del jugador y frente a la de su posición. Solo jugadores que cumplían la regla
     de «juega» antes del partido Y jugaron (si no juega, la apuesta se anula), sin muestra
@@ -394,7 +412,7 @@ def backtest_rows(games: list[dict], eval_seasons: Iterable[str] = EVAL_SEASONS)
                     for mk, blk in player_markets(pred, disp).items():
                         y_val = actual[MARKETS[mk]]
                         for ln, (pm, pp_, ppos) in blk["lines"].items():
-                            base = (g["season"], LEAGUE, mk, ln, int(y_val > ln))
+                            base = (g["season"], league, mk, ln, int(y_val > ln))
                             rows_player.append(base + (pp_, pm, g["gid"]))
                             rows_pos.append(base + (ppos, pm, g["gid"]))
         for g in by_day[day]:
@@ -505,3 +523,78 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
                                                       "doubt": status == "duda", "stats": stats}))
         out[side] = [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))[:max_players]]
     return (out if (out["home"] or out["away"]) else None), best
+
+
+# ── Euroliga: boxscore de live.euroleague.net + posiciones ─────────────────────
+# Boxscore (sin clave): Stats[i].PlayersStats[] con Player_ID ('P007200   '), Player ('LARKIN, SHANE'),
+# IsStarter, IsPlaying, Minutes ('33:21' | 'DNP'), Points, TotalRebounds, Assistances, FieldGoalsMade3.
+# No trae la posición ni el lado: la posición sale de api-live.euroleague.net/v2/competitions/E/seasons/
+# {temporada}/people?personType=J (positionName Guard/Forward/Center; person.code = Player_ID sin la P)
+# y el lado, de los puntos del feed. Equipo = código del feed (el mismo de las fichas).
+
+EUR_PEOPLE_URL = "https://api-live.euroleague.net/v2/competitions/E/seasons/{season}/people?personType=J"
+_EUR_POS = {"guard": "G", "forward": "F", "center": "C"}
+
+
+def eur_positions(people) -> dict:
+    """Respuesta de people?personType=J → {código de jugador: G|F|C}."""
+    rows = people.get("data", []) if isinstance(people, dict) else (people or [])
+    out = {}
+    for r in rows:
+        code = str(((r or {}).get("person") or {}).get("code") or "").strip()
+        pos = _EUR_POS.get(str(r.get("positionName") or "").strip().lower())
+        if code and pos:
+            out[code] = pos
+    return out
+
+
+def _eur_name(raw: str) -> str:
+    """'LARKIN, SHANE' → 'Shane Larkin'."""
+    last, _, first = str(raw or "").partition(",")
+    return " ".join(x.strip().title() for x in (first, last) if x.strip()) or "?"
+
+
+def _eur_players(stats: dict, positions: dict) -> list[dict]:
+    out = []
+    for p in stats.get("PlayersStats") or []:
+        pid = str(p.get("Player_ID") or "").strip().lstrip("P")
+        mins = _minutes(p.get("Minutes")) if str(p.get("Minutes") or "").upper() != "DNP" else 0
+        if not pid or mins <= 0:              # IsPlaying = en pista al final, no «jugó»
+            continue
+        row = {"pid": pid, "name": _eur_name(p.get("Player")), "pos": positions.get(pid),
+               "start": bool(p.get("IsStarter")), "min": min(mins, 70),
+               "pts": _int(p.get("Points")), "reb": _int(p.get("TotalRebounds")),
+               "ast": _int(p.get("Assistances")), "fg3m": _int(p.get("FieldGoalsMade3"))}
+        if all(row[s] is not None for s in STATS):
+            out.append(row)
+    return out
+
+
+def game_from_eur(game: dict, box: dict, positions: dict) -> tuple[Optional[dict], Optional[str]]:
+    """Partido del feed de la Euroliga + boxscore → (registro, None) o (None, motivo).
+    stype: 2 = fase regular (RS), 3 = el resto (play-in, playoffs, Final Four)."""
+    if str(game.get("status") or "").lower() != "result":
+        return None, "no_terminado"
+    stats = (box or {}).get("Stats") or []
+    if len(stats) != 2:
+        return None, "boxscore_sin_equipos"
+    home, away = game.get("home") or {}, game.get("away") or {}
+    pts = [_int(((s.get("totr") or {}).get("Points"))) for s in stats]
+    hs, as_ = _int(home.get("score")), _int(away.get("score"))
+    if (pts[0], pts[1]) == (hs, as_):
+        h, a = stats
+    elif (pts[1], pts[0]) == (hs, as_):
+        a, h = stats
+    else:
+        return None, "puntos_no_cuadran"
+    if not home.get("code") or not away.get("code") or not game.get("date"):
+        return None, "sin_codigo_o_fecha"
+    season = (game.get("season") or {}).get("code") or str(game.get("identifier", "_")).split("_")[0]
+    phase = (game.get("phaseType") or {}).get("code")
+    rec = {"gid": str(game.get("code")), "season": season, "date": str(game["date"])[:10],
+           "stype": SEASON_TYPE_RS if phase == "RS" else 3,
+           "home": {"tid": home["code"], "code": home["code"], "players": _eur_players(h, positions)},
+           "away": {"tid": away["code"], "code": away["code"], "players": _eur_players(a, positions)}}
+    if not rec["home"]["players"] or not rec["away"]["players"]:
+        return None, "box_score_vacio"
+    return rec, None

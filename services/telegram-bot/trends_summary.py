@@ -208,7 +208,7 @@ def player_pill_html(x: dict) -> str:
 
 
 def np_pill_html(x: dict) -> str:
-    """Píldora de jugador de la NBA (np-v1): «⭐ Nombre (Equipo) más de X puntos · 72 %»."""
+    """Píldora de jugador de la NBA o de la Euroliga (np-v1): «⭐ Nombre (Equipo) más de X puntos · 72 %»."""
     return (f"⭐ {esc(x['player'])} ({esc(x['team'])}) más de <b>{_line(x['line'])}</b> "
             f"{NP_NOUN.get(x['stat'], x['stat'])} · <b>{_pct(x['p'])}</b>")
 
@@ -240,8 +240,9 @@ def match_block(p: dict, pills: list[dict] | None = None) -> str:
         pp_pill = p.get("player_pill")
         if pp_pill:
             out.append(player_pill_html(pp_pill))
-    # Píldora de jugador de la NBA (np-v1): la añade el runner a la ficha; como mucho 1 por partido.
-    if is_nba(p) and p.get("np_pill"):
+    # Píldora de jugador de la NBA y de la Euroliga (np-v1): la añade el runner a la ficha; como mucho 1
+    # por partido. La ACB no tiene (sin box score por jugador): nunca lleva np_pill.
+    if is_basket(p) and p.get("np_pill"):
         out.append(np_pill_html(p["np_pill"]))
     return "\n".join(out)
 

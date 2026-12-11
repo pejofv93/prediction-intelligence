@@ -26,7 +26,7 @@ const row = (name, over = {}) => ({ name, last_date: "2026-12-08", exp_min: 33.6
   ...over });
 
 test("NBA: columnas Pts/Reb/Asist/Triples, minutos, duda y ⭐ por mercado", () => {
-  const m = { group: "basket", home: "Zorros", away: "Lobos",
+  const m = { group: "basket", div: "NBA", home: "Zorros", away: "Lobos",
               np_players: { home: [row("Ana Uno"), row("Bea Dos", { doubt: true })], away: [row("Ceci Tres")] } };
   const t = texts(api.playerSection(m)).join("|");
   for (const s of ["Jugadores", "Pts", "Reb", "Asist", "Triples", "Ana Uno · 34'", "Bea Dos · 34' · duda", "+23,5 · 53 %"]) {
@@ -34,6 +34,13 @@ test("NBA: columnas Pts/Reb/Asist/Triples, minutos, duda y ⭐ por mercado", () 
   }
   assert.ok(!t.includes("Rem"));                                   // nada de columnas de fútbol
   assert.ok(t.includes("lesionados de ESPN"));
+});
+
+test("Euroliga: misma tabla, sin lesionados de ESPN (no hay parte) y con aviso de la fecha", () => {
+  const m = { group: "basket", div: "EUR", home: "Zorros", away: "Lobos", np_players: { home: [row("Ana Uno")], away: [] } };
+  const t = texts(api.playerSection(m)).join("|");
+  assert.ok(t.includes("Pts") && t.includes("Ana Uno · 34'") && t.includes("+23,5 · 53 %"));
+  assert.ok(!t.includes("lesionados de ESPN") && t.includes("sin parte de lesionados"));
 });
 
 test("NBA sin np_players: sin sección; el fútbol sigue leyendo pp_players", () => {

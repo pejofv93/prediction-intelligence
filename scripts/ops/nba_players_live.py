@@ -1,4 +1,6 @@
-"""Sección Jugadores (np-v1) de las fichas de la NBA, calculada en el runner de GitHub Actions.
+"""Sección Jugadores (np-v1) de las fichas de la NBA y de la Euroliga (LEAGUE=NBA|EUR), calculada en
+el runner de GitHub Actions. Euroliga (10-dic): sin listado de lesionados (no hay fuente); la fecha del
+último partido de cada jugador lo deja ver.
 
 Decisión del usuario (10-dic): el historial de jugadores NO va a Google Cloud (Firestore ya pasa de la
 cuota gratuita): vive en la caché de GitHub Actions (la misma del backtest, CACHE_DIR). En cada pasada:
@@ -13,7 +15,7 @@ backtest en memoria con la caché (prueba sin escribir).
 
 Log: solo recuentos, peticiones y memoria. Con OUT_FILE escribe las secciones en ese fichero (el
 workflow de prueba lo cifra antes de subirlo como artefacto: el repositorio es público).
-Entorno: CACHE_DIR, DRY_RUN (true|false), DIAS (ventana, 3), TIME_BUDGET_MIN (15), OUT_FILE.
+Entorno: LEAGUE (NBA), CACHE_DIR, DRY_RUN (true|false), DIAS (ventana, 3), TIME_BUDGET_MIN (15), OUT_FILE.
 """
 import json
 import os
@@ -42,14 +44,14 @@ def _parse(ts: str) -> datetime:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
-def read_backtest() -> dict:
+def read_backtest(league: str = "NBA") -> dict:
     from shared.firestore_client import col
-    snap = col(METRICS).document(npp.METRICS_DOC).get()
+    snap = col(METRICS).document(npp.metrics_doc(league)).get()
     return (snap.to_dict() or {}) if snap.exists else {}
 
 
-def read_fichas(now: datetime, days: int) -> list[tuple[str, dict]]:
-    """[(id, ficha)] de la NBA que empiezan entre ahora y now + days, sin congelar."""
+def read_fichas(now: datetime, days: int, league: str = "NBA") -> list[tuple[str, dict]]:
+    """[(id, ficha)] de la liga que empiezan entre ahora y now + days, sin congelar."""
     from google.cloud.firestore_v1.base_query import FieldFilter
     from shared.firestore_client import col
     q = (col(PREVIEWS).where(filter=FieldFilter("kickoff_utc", ">=", now.isoformat()))
@@ -57,7 +59,7 @@ def read_fichas(now: datetime, days: int) -> list[tuple[str, dict]]:
     out = []
     for s in q.stream():
         d = s.to_dict() or {}
-        if (d.get("league") or d.get("div")) == "NBA" and now < _parse(d["kickoff_utc"]) - FREEZE_BEFORE:
+        if (d.get("league") or d.get("div")) == league and now < _parse(d["kickoff_utc"]) - FREEZE_BEFORE:
             out.append((s.id, d))
     return out
 
@@ -85,7 +87,7 @@ def compute_sections(records: list[dict], fichas: list[tuple[str, dict]], phi: d
         if h is None or a is None:
             counts["equipo sin id en la caché"] += 1
             continue
-        sec, pill = npp.ficha_players(hist, disp, labels, f.get("season") or ne.season_code(_parse(f["kickoff_utc"]).date()),
+        sec, pill = npp.ficha_players(hist, disp, labels, f.get("season") or cur_season(f.get("league") or "NBA", _parse(f["kickoff_utc"])),
                                       h, a, f.get("home_team") or f["home_code"], f.get("away_team") or f["away_code"],
                                       injuries)
         counts["con sección" if sec else "sin jugadores"] += 1
@@ -94,27 +96,39 @@ def compute_sections(records: list[dict], fichas: list[tuple[str, dict]], phi: d
     return out
 
 
+def cur_season(league: str, now: datetime) -> str:
+    if league == "EUR":
+        from collectors.basketball_collector import _eur_season_code
+        return _eur_season_code(now)
+    return ne.season_code(now.date())
+
+
 def main() -> int:
     tracemalloc.start()
     now = datetime.now(timezone.utc)
     dry = os.environ.get("DRY_RUN", "true") != "false"
-    cache = os.environ.get("CACHE_DIR", "nba_players_cache")
+    league = os.environ.get("LEAGUE", "NBA")
+    if league not in npp.LEAGUE_SEASONS:
+        print(f"Liga sin modelo de jugadores: {league}")
+        return 1
+    cache = os.environ.get("CACHE_DIR", f"{league.lower()}_players_cache")
     days = int(os.environ.get("DIAS", "3"))
     deadline = time.monotonic() + float(os.environ.get("TIME_BUDGET_MIN", "15")) * 60
     counts: Counter = Counter()
 
-    bt = read_backtest()
+    bt = read_backtest(league)
     if not bt and not dry:
-        print(f"Sin {METRICS}/{npp.METRICS_DOC}: la sección Jugadores de la NBA no está encendida. Nada que hacer.")
+        print(f"Sin {METRICS}/{npp.metrics_doc(league)}: la sección Jugadores ({league}) no está encendida. "
+              "Nada que hacer.")
         return 0
 
-    cur = ne.season_code(now.date())
+    cur = cur_season(league, now)
     seasons = [npp.prev_season(cur), cur]
     req: Counter = Counter()
     records = []
     for s in seasons:
-        records += list(nb.fill_season(cache, s, deadline, req).values())
-    print(f"Peticiones a ESPN (box scores): {dict(req)} · partidos en caché {len(records)}")
+        records += list(nb.fill(league, cache, s, deadline, req).values())
+    print(f"Peticiones ({league}, box scores): {dict(req)} · partidos en caché {len(records)}")
 
     if bt:
         phi, labels = bt.get("phi") or {}, bt.get("labels") or {}
@@ -122,18 +136,20 @@ def main() -> int:
     else:
         print("Sin backtest guardado: se calcula en memoria con la caché (prueba sin escribir)")
         allrec = []
-        for s in npp.SEASONS:
+        for s in npp.seasons_of(league)["all"]:
             allrec += list(nb.load_season(cache, s)[0].values())
-        res = nb.compute(npp.games_rs(allrec))
+        res = nb.compute(npp.games_rs(allrec), league)
         phi, labels = res["phi"], res["labels"]
     print(f"⭐: {sorted(mk for mk, v in labels.items() if v == npp.LABEL_EDGE_NAME)} · φ {phi}")
 
-    inj_raw, code, _ = ne.http_get_json(npp.INJURIES_URL)
-    injuries = npp.injuries_from_espn(inj_raw)
-    print(f"Lesionados de ESPN: HTTP {code} · {Counter(injuries.values())}")
+    injuries = {}
+    if league == "NBA":
+        inj_raw, code, _ = ne.http_get_json(npp.INJURIES_URL)
+        injuries = npp.injuries_from_espn(inj_raw)
+        print(f"Lesionados de ESPN: HTTP {code} · {Counter(injuries.values())}")
 
-    fichas = read_fichas(now, days)
-    print(f"Fichas de la NBA sin congelar en {days} días: {len(fichas)}")
+    fichas = read_fichas(now, days, league)
+    print(f"Fichas de {league} sin congelar en {days} días: {len(fichas)}")
     sections = compute_sections(records, fichas, phi, labels, injuries, counts)
 
     updates = {}
