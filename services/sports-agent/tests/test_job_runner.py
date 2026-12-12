@@ -219,3 +219,48 @@ def test_contador_de_lecturas_por_coleccion(monkeypatch):
     assert jr.reads_report() == "lecturas de Firestore: 4 documentos; por colección: team_stats=3, team_elo=1"
     assert jr._coll_name("pre_Raro-Id") == "<otra>"
     jr.READS.clear()
+
+
+def test_stream_job_da_las_lecturas_del_trabajo_antes_de_done():
+    import asyncio
+    import job_runner as jr
+    import main
+
+    jr.READS.clear()
+    jr.READS["previa"] = 7                      # lecturas de antes: no cuentan
+
+    async def job():
+        jr.READS["team_stats"] += 3
+        jr.READS["alerts_sent"] += 1
+
+    async def run():
+        return [line async for line in main._stream_job(job, "prueba")]
+
+    lines = asyncio.run(run())
+    assert lines[0] == "started: prueba\n"
+    assert lines[1] == "lecturas Firestore prueba: 4 documentos; por colección: team_stats=3, alerts_sent=1\n"
+    assert lines[-1].startswith("done ")
+    assert main._ACTIVE_JOBS == []
+    jr.READS.clear()
+
+
+def test_stream_job_dice_que_otro_trabajo_corria_a_la_vez():
+    import asyncio
+    import job_runner as jr
+    import main
+
+    jr.READS.clear()
+    main._ACTIVE_JOBS.append("collect")
+    try:
+        async def job():
+            jr.READS["upcoming_matches"] += 2
+
+        async def run():
+            return [line async for line in main._stream_job(job, "enrich")]
+
+        lines = asyncio.run(run())
+    finally:
+        main._ACTIVE_JOBS.remove("collect")
+    assert lines[1] == ("lecturas Firestore enrich: 2 documentos; por colección: upcoming_matches=2; "
+                        "a la vez en la instancia: collect\n")
+    jr.READS.clear()

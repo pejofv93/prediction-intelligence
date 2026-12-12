@@ -36,6 +36,37 @@ import shared.firestore_client  # noqa: F401,E402
 
 app = FastAPI(title="sports-agent")
 
+
+# Lecturas de Firestore por trabajo (12-dic, cuota gratis): el mismo contador que job_runner usa en
+# el runner. Se instala al arrancar uvicorn (job_runner no dispara el startup: instala el suyo).
+# Solo cuenta; nunca para el servicio.
+_ACTIVE_JOBS: list[str] = []
+
+
+@app.on_event("startup")
+async def _install_read_counter() -> None:
+    try:
+        import job_runner
+        job_runner.install_read_counter()
+    except Exception as exc:
+        logger.warning("contador de lecturas no disponible (%s)", type(exc).__name__)
+
+
+def _reads_line(job_name: str, before: dict, others: set) -> str:
+    """Documentos leídos durante el trabajo, por colección (solo nombres y números). Si otro
+    trabajo corrió a la vez en esta instancia, sus lecturas van incluidas y se dice cuáles."""
+    from collections import Counter
+    import job_runner
+    delta = Counter(job_runner.READS)
+    delta.subtract(before)
+    delta = Counter({k: v for k, v in delta.items() if v > 0})
+    top = ", ".join(f"{k}={v}" for k, v in delta.most_common(25))
+    line = (f"lecturas Firestore {job_name}: {sum(delta.values())} documentos; por colección: "
+            f"{top or 'ninguna'}")
+    if others:
+        line += "; a la vez en la instancia: " + ", ".join(sorted(others))
+    return line
+
 CLOUD_RUN_TOKEN = os.environ.get("CLOUD_RUN_TOKEN", "")
 
 # Tope de re-siembras de temporada anterior por ciclo de collect (ver _collect_football).
@@ -121,19 +152,38 @@ async def _stream_job(coro_func, job_name: str):
     Emite 'ping Xs' cada 30s para que Cloud Run no mate el proceso (min-instances=0).
     El caller recibe 200 con stream de texto; la ultima linea es 'done Xs' o 'error: ...'.
     """
+    try:
+        import job_runner
+        before, others = dict(job_runner.READS), set(_ACTIVE_JOBS)
+    except Exception:
+        before, others = None, set()
+    _ACTIVE_JOBS.append(job_name)
     task = asyncio.create_task(coro_func())
     start = datetime.now(timezone.utc)
     yield f"started: {job_name}\n"
 
-    while not task.done():
+    try:
+        while not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=30.0)
+            except asyncio.TimeoutError:
+                elapsed = (datetime.now(timezone.utc) - start).total_seconds()
+                yield f"ping {elapsed:.0f}s\n"
+                others.update(_ACTIVE_JOBS)
+            except Exception as exc:
+                yield f"error: {exc}\n"
+                return
+    finally:
+        others.update(_ACTIVE_JOBS)
+        _ACTIVE_JOBS.remove(job_name)
+        others.discard(job_name)
+    if before is not None:
         try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=30.0)
-        except asyncio.TimeoutError:
-            elapsed = (datetime.now(timezone.utc) - start).total_seconds()
-            yield f"ping {elapsed:.0f}s\n"
+            line = _reads_line(job_name, before, others)
+            logger.info(line)
+            yield line + "\n"
         except Exception as exc:
-            yield f"error: {exc}\n"
-            return
+            logger.warning("contador de lecturas: %s", type(exc).__name__)
 
     elapsed = (datetime.now(timezone.utc) - start).total_seconds()
     exc = task.exception()
