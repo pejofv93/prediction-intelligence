@@ -78,3 +78,12 @@ def test_iter_all_acepta_varios_filtros(monkeypatch):
     applied.clear()
     list(fc.iter_all("x", where=("a", "==", 1)))
     assert applied == [("a", "==", 1)]
+
+
+def test_fichas_femeninas_leen_solo_temporada_actual_y_anterior(monkeypatch):
+    import analyzers.match_preview_store as st
+    import analyzers.match_preview_women_store as ws
+    calls = []
+    monkeypatch.setattr(st, "read_seasons", lambda coll, base, seasons: calls.append((coll, base, seasons)) or [])
+    assert ws.read_women_docs([2025, 2026]) == []
+    assert calls == [("hl_team_stats", ("group", "==", "women"), ["2025", 2025, "2026", 2026])]

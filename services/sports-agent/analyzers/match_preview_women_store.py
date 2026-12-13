@@ -60,7 +60,13 @@ def params_from_backtest(doc: Optional[dict]) -> Optional[tuple[dict, dict]]:
     return lines_from_doc(doc["lines"]), disp_from_doc(doc.get("dispersion"))
 
 
-def read_women_docs() -> list[dict]:
+def read_women_docs(hl_seasons: Optional[list[int]] = None) -> list[dict]:
+    """hl_team_stats del grupo women; con hl_seasons, solo esas temporadas (años de inicio de Highlightly):
+    las fichas solo usan la temporada en curso y la anterior (13-dic, cuota gratis de Firestore). El
+    backtest las lee todas."""
+    if hl_seasons:
+        from analyzers.match_preview_store import read_seasons, season_values
+        return read_seasons("hl_team_stats", ("group", "==", "women"), season_values(hl_seasons))
     from shared.firestore_client import iter_all
     return [d.to_dict() or {} for d in iter_all("hl_team_stats", where=("group", "==", "women"))]
 

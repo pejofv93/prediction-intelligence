@@ -232,7 +232,9 @@ async def run_women_previews(dry_run: bool = True, now: Optional[datetime] = Non
         new_state = {"by_div": lst["by_div_state"], "last_run": now.isoformat()}
 
     if docs is None:
-        docs = await asyncio.to_thread(read_women_docs)
+        # Solo la temporada en curso y la anterior: lo único que usa el historial (prev_season).
+        cur = current_hl_season(now)
+        docs = await asyncio.to_thread(read_women_docs, [cur - 1, cur])
     hist = mw.history(mw.matches_from_hl(docs))
     season = mw.season_code(current_hl_season(now))
 
