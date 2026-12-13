@@ -1,0 +1,68 @@
+# Cuenta y exporta los enriched_matches con match_date anterior a hoy − corte_dias a JSONL comprimido
+# (scripts/ops/enriched_archive_export.py), SOLO LECTURA: no borra nada. Una lectura por documento de la
+# colección (~60.000, una vez). El resultado se cifra con la clave pública que se pasa (RSA OAEP + AES-256)
+# y se sube como artefacto retenido 3 días, para bajarlo al PC. Log: solo números. Manual.
+name: enriched-archive-export
+
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey_b64:
+        description: "Clave pública RSA (PEM en base64, una línea)"
+        required: true
+      corte_dias:
+        description: "Archivar match_date anterior a hoy menos estos días (30-3650)"
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  exportar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Exportar (solo lectura)
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          OUT_DIR: ${{ runner.temp }}/enriched_archive
+          CORTE_DIAS: ${{ inputs.corte_dias }}
+          PYTHONIOENCODING: utf-8
+        run: python scripts/ops/enriched_archive_export.py
+
+      - name: Cifrar
+        env:
+          PUBKEY_B64: ${{ inputs.pubkey_b64 }}
+        run: |
+          mkdir -p enc
+          tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/copias.tar" enriched_archive
+          echo "$PUBKEY_B64" | base64 -d > "$RUNNER_TEMP/pub.pem"
+          openssl rand -hex 32 > "$RUNNER_TEMP/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/copias.tar" \
+            -out enc/copias.tar.enc -pass file:"$RUNNER_TEMP/k"
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" \
+            -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out enc/k.enc
+          shred -u "$RUNNER_TEMP/copias.tar" "$RUNNER_TEMP/k"
+          rm -rf "$RUNNER_TEMP/enriched_archive"
+          ls -l enc | awk 'NR>1{print $5, $9}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enriched-archive-enc
+          path: enc/
+          retention-days: 3
