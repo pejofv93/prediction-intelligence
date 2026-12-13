@@ -275,10 +275,9 @@ async def _bg_production_backtest() -> None:
 
 @app.post("/run-arb", dependencies=[Depends(verify_token)])
 async def run_arb() -> JSONResponse:
-    """202 → background: lee cuotas de Firestore, detecta arb, envía alertas Telegram.
-    DEPRECADO: detector roto (back-back mal etiquetado). Usar /run-matched-scan."""
-    asyncio.create_task(_bg_arb())
-    return JSONResponse(status_code=202, content={"status": "accepted", "job": "arb"})
+    """APAGADO (13-dic): detector roto (back-back mal etiquetado) y sin datos: buscaba en
+    enriched_matches por status, campo que esos documentos no tienen. Usar /run-matched-scan."""
+    return JSONResponse(status_code=410, content={"status": "gone", "use": "/run-matched-scan"})
 
 
 @app.post("/run-matched-scan", dependencies=[Depends(verify_token)])
@@ -2625,10 +2624,8 @@ async def _bg_analyze() -> None:
             signals_generated, len(docs), elapsed, _skipped_started,
         )
 
-        # Arbitrage detection — corre al final de cada analyze en background
-        # para no bloquear el streaming response ni penalizar el tiempo de analyze.
-        asyncio.create_task(_bg_arb())
-        logger.info("analyze: arbitrage detector lanzado en background")
+        # Detector de arbitraje APAGADO (13-dic): no encontraba nada (enriched_matches no tiene status)
+        # y el que sirve es /run-matched-scan. _bg_arb se queda sin llamadas.
 
         # Odds change check: notificar cambios de cuota >10% en predicciones pendientes
         _tg_url = os.environ.get("TELEGRAM_BOT_URL", "")
