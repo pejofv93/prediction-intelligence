@@ -87,3 +87,28 @@ def test_fichas_femeninas_leen_solo_temporada_actual_y_anterior(monkeypatch):
     monkeypatch.setattr(st, "read_seasons", lambda coll, base, seasons: calls.append((coll, base, seasons)) or [])
     assert ws.read_women_docs([2025, 2026]) == []
     assert calls == [("hl_team_stats", ("group", "==", "women"), ["2025", 2025, "2026", 2026])]
+
+
+def test_copas_leen_hl_matches_desde_la_temporada_anterior(monkeypatch):
+    from datetime import datetime, timezone
+    import shared.firestore_client as fc
+    import analyzers.match_preview_cups_live as cl
+    assert cl.hl_matches_since(datetime(2026, 12, 13, tzinfo=timezone.utc)) == "2025-07-01"
+    assert cl.hl_matches_since(datetime(2027, 3, 1, tzinfo=timezone.utc)) == "2025-07-01"
+    assert cl.hl_matches_since(datetime(2027, 8, 1, tzinfo=timezone.utc)) == "2026-07-01"
+    seen = []
+
+    class Snap:
+        def to_dict(self):
+            return {"date": "2026-01-01"}
+
+    class Q:
+        def where(self, filter=None):
+            seen.append((filter.field_path, filter.op_string, filter.value))
+            return self
+
+        def stream(self):
+            return iter([Snap()])
+    monkeypatch.setattr(fc, "col", lambda name: Q())
+    assert cl._read_hl_matches(datetime(2026, 12, 13, tzinfo=timezone.utc)) == [{"date": "2026-01-01"}]
+    assert seen == [("date", ">=", "2025-07-01")]

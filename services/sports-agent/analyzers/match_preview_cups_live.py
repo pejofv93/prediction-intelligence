@@ -183,9 +183,24 @@ def id_map(state: dict, now: datetime, hist: mp.History, read_hl_matches, simila
     return {str(k): v for k, v in ids.items()}, True
 
 
-def _read_hl_matches() -> list[dict]:
-    from shared.firestore_client import iter_all
-    return [d.to_dict() or {} for d in iter_all("hl_matches")]
+def hl_matches_since(now: datetime) -> str:
+    """1 de julio de la temporada anterior: el historial CSV (load_matches) solo tiene la temporada en
+    curso y la anterior, así que los partidos de liga de Highlightly anteriores no pueden emparejarse."""
+    start = now.year if now.month >= 7 else now.year - 1
+    return f"{start - 1}-07-01"
+
+
+def _read_hl_matches(now: Optional[datetime] = None) -> list[dict]:
+    """hl_matches desde hl_matches_since (13-dic, cuota gratis de Firestore: antes, la colección entera,
+    ~10.700 lecturas por reconstrucción del mapa). Si Firestore rechaza la consulta, entera como antes."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    from shared.firestore_client import col, iter_all
+    since = hl_matches_since(now or datetime.now(timezone.utc))
+    try:
+        return [d.to_dict() or {} for d in col("hl_matches").where(filter=FieldFilter("date", ">=", since)).stream()]
+    except Exception as exc:
+        logger.warning("copas: hl_matches por fecha rechazada (%s); se lee entera", type(exc).__name__)
+        return [d.to_dict() or {} for d in iter_all("hl_matches")]
 
 
 def cup_fixture(f: dict, tdiv: dict[tuple[str, str], str], season: str, similarity,
