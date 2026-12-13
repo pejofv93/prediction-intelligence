@@ -34,3 +34,39 @@ def test_grader_reparte_el_log_leido_una_vez(monkeypatch):
     assert reads == [1]
     assert all(seen[k] is rows for k in ("cal", "prom", "daily", "weekly"))
 
+
+
+def test_puntuaciones_solo_de_las_filas_que_no_la_traen(monkeypatch):
+    import shared.firestore_client as fc
+    import analyzers.trend_weekly as tw
+
+    rows = [{"signal_id": "a", "fixture_total_score": 6.0}, {"signal_id": "b"}, {"signal_id": "c"},
+            {"signal_id": "b"}, {}]
+    assert tw.missing_score_ids(rows) == ["b", "c"]
+
+    class Snap:
+        def __init__(self, i, v):
+            self.id, self.v, self.exists = i, v, v is not None
+
+        def to_dict(self):
+            return {"fixture_total_score": self.v}
+
+    class Ref:
+        def __init__(self, i):
+            self.id = i
+
+    class Col:
+        def document(self, i):
+            return Ref(i)
+
+    asked = []
+
+    class Client:
+        def get_all(self, refs, field_paths=None):
+            asked.extend(r.id for r in refs)
+            return [Snap(r.id, {"b": 7.5}.get(r.id)) for r in refs]
+
+    monkeypatch.setattr(fc, "col", lambda name: Col())
+    monkeypatch.setattr(fc, "get_client", lambda: Client())
+    assert tw.read_fixture_scores(rows) == {"b": 7.5}
+    assert asked == ["b", "c"]

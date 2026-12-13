@@ -136,6 +136,25 @@ def fixture_scores(signals) -> dict[str, float]:
     return out
 
 
+def missing_score_ids(rows) -> list[str]:
+    """signal_id de las filas que no traen fixture_total_score (las únicas que miran `scores`)."""
+    return sorted({str(r["signal_id"]) for r in rows
+                   if r.get("signal_id") and not isinstance(r.get("fixture_total_score"), (int, float))})
+
+
+def read_fixture_scores(rows) -> dict[str, float]:
+    """fixture_scores solo de las señales que lo necesitan, por id (13-dic, cuota gratis de Firestore:
+    antes se leía trend_signals entera para usar solo estas). Mismo resultado."""
+    from shared.firestore_client import col, get_client
+    ids = missing_score_ids(rows)
+    client = get_client()
+    snaps = []
+    for i in range(0, len(ids), 300):
+        refs = [col("trend_signals").document(x) for x in ids[i:i + 300]]
+        snaps.extend(s for s in client.get_all(refs, field_paths=["fixture_total_score"]) if s.exists)
+    return fixture_scores(snaps)
+
+
 def score_band_line(label: str, rows: list[dict], scores: dict[str, float]) -> str:
     """'<label>: 5,5-7 h/n (%) · 7+ h/n (%)' por la puntuación del partido de cada fila."""
     parts = []
@@ -359,7 +378,7 @@ async def run_trend_weekly_summary(force: bool = False, log_rows: list[dict] | N
         pending = [s for s in all_pending if counts_in_feed(s)]
         calibration = {d.id: d.to_dict() or {} for d in col("trend_market_calibration").stream()}
         runs = {d.id: d.to_dict() or {} for d in col("trend_runs").stream()}
-        scores = fixture_scores(col("trend_signals").select(["fixture_total_score"]).stream())
+        scores = read_fixture_scores(all_rows)
     except Exception:
         logger.error("trend_weekly: error leyendo datos de tendencias", exc_info=True)
         return {"sent": False, "reason": "read_failed"}

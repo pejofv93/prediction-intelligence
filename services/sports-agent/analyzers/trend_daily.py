@@ -23,7 +23,7 @@ import httpx
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from analyzers.trend_weekly import (
-    _MARKET_LABEL, _ratio, _tally, counts_in_feed, fixture_scores,
+    _MARKET_LABEL, _ratio, _tally, counts_in_feed, read_fixture_scores,
     not_duplicate, score_band_line, shadow_market_lines,
 )
 from shared.config import (
@@ -179,7 +179,7 @@ async def run_trend_daily_summary(force: bool = False, log_rows: list[dict] | No
         calibration = {d.id: d.to_dict() or {} for d in col("trend_market_calibration").stream()}
         run_snap = col("trend_runs").document((now - timedelta(days=1)).date().isoformat()).get()
         run = run_snap.to_dict() if run_snap.exists else None
-        scores = fixture_scores(col("trend_signals").select(["fixture_total_score"]).stream())
+        scores = read_fixture_scores(all_rows)
     except Exception:
         logger.error("trend_daily: error leyendo datos de tendencias", exc_info=True)
         return {"sent": False, "reason": "read_failed"}
