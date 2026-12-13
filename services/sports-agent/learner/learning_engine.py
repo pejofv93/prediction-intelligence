@@ -1075,6 +1075,9 @@ async def run_daily_learning() -> None:
     legacy_predictions: list[dict] = []   # resueltas de la época anterior
 
     processed_predictions: list[dict] = []
+    # shadow_trades se lee una vez por pasada para el bankroll (13-dic, cuota gratis de Firestore):
+    # sin esto, cada trade graduado releía la colección entera (≈2.300 docs × ~15 = 34k lecturas).
+    _bankroll_state: dict = {}
     finished_matches_for_elo: list[dict] = []
     accuracy_by_league: dict[str, list[bool]] = {k: [] for k in _FOOTBALL_LEAGUES}
     accuracy_by_market: dict[str, list[bool]] = {
@@ -1336,7 +1339,7 @@ async def run_daily_learning() -> None:
                 else:
                     trade_id = await track_new_signal(prediction, "sports")
                     created = True
-                await update_trade_result(trade_id, shadow_result)
+                await update_trade_result(trade_id, shadow_result, bankroll_state=_bankroll_state)
                 logger.info(
                     "run_daily_learning: shadow_trade %s → %s (%s trade_id=%s)",
                     match_id, shadow_result, "created" if created else "updated", trade_id,
