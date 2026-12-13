@@ -1094,23 +1094,33 @@ async def _cleanup_stale_upcoming() -> int:
         ["LIVE", "IN_PLAY"],                           # en juego que nunca cerró
     )
 
+    # Solo los candidatos por fecha (13-dic, cuota gratis de Firestore: antes se leían todos los docs
+    # de esos estados, ~1.100 por pasada, para borrar unas decenas). match_date puede ser texto ISO o
+    # fecha: una consulta por tipo (cada rango solo casa con su tipo). El texto se corta un día por
+    # encima del corte y _stale decide con la hora exacta, como antes; el estado se filtra aquí.
+    statuses = {s for g in _STATUS_GROUPS for s in g}
     stale_refs = []
-    for group in _STATUS_GROUPS:
+    seen: set[str] = set()
+    for bound in ((cutoff + timedelta(days=1)).date().isoformat(), cutoff):
         if len(stale_refs) >= _STALE_CLEANUP_MAX_DELETES:
             break
         try:
             docs = (
                 col("upcoming_matches")
-                .where(filter=FieldFilter("status", "in", group))
+                .where(filter=FieldFilter("match_date", "<", bound))
                 .stream()
             )
             for doc in docs:
-                if _stale(doc):
+                if doc.id in seen:
+                    continue
+                seen.add(doc.id)
+                if (doc.to_dict() or {}).get("status") in statuses and _stale(doc):
                     stale_refs.append(doc.reference)
                     if len(stale_refs) >= _STALE_CLEANUP_MAX_DELETES:
                         break
         except Exception as exc:
-            logger.warning("_cleanup_stale_upcoming: error leyendo %s — %s", group, exc)
+            logger.warning("_cleanup_stale_upcoming: error leyendo por fecha (%s) — %s",
+                           type(bound).__name__, exc)
 
     if not stale_refs:
         return 0
