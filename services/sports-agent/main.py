@@ -1635,6 +1635,51 @@ def _mark_uefa_results_fetched() -> None:
 _UEFA_FIXTURE_HORIZON_DAYS = int(os.environ.get("UEFA_FIXTURE_HORIZON_DAYS", "30"))
 
 
+_UEFA_IDENTITY_DOC = "uefa_identity_map"           # api_meta/{doc}
+_UEFA_IDENTITY_MAX_AGE = timedelta(days=3)
+_UEFA_IDENTITY_MAX_JSON = 900_000                    # bajo el 1 MiB de un documento
+
+
+def _uefa_identity_map() -> dict[str, str]:
+    """{nombre normalizado → team_id} de los equipos de fútbol de team_stats, para collect.uefa.
+    Se guarda en api_meta/uefa_identity_map con el número de documentos de team_stats (consulta de
+    recuento, ~1 lectura por 1.000 docs) y se reutiliza mientras ese número no cambie y tenga menos de
+    _UEFA_IDENTITY_MAX_AGE: un equipo nuevo o borrado cambia el número y obliga a reconstruirlo leyendo
+    team_stats entera, como antes. 13-dic, cuota gratis de Firestore: antes ~3.700 lecturas por collect."""
+    import json
+    from collectors.team_identity import build_identity_map
+    from shared.firestore_client import col, iter_all
+
+    now = datetime.now(timezone.utc)
+    n_docs = None
+    try:
+        n_docs = int(col("team_stats").count().get()[0][0].value)
+        snap = col("api_meta").document(_UEFA_IDENTITY_DOC).get()
+        saved = snap.to_dict() if snap.exists else None
+        if (saved and saved.get("n_docs") == n_docs
+                and now - datetime.fromisoformat(saved["built_at"]) < _UEFA_IDENTITY_MAX_AGE):
+            identity = json.loads(saved["map_json"])
+            logger.info("collect.uefa: mapa de identidad guardado (%d nombres, team_stats=%d docs)",
+                        len(identity), n_docs)
+            return identity
+    except Exception:
+        logger.warning("collect.uefa: mapa de identidad guardado no disponible; se reconstruye", exc_info=True)
+
+    team_docs = [d.to_dict() or {} for d in iter_all("team_stats")]
+    identity = build_identity_map(
+        [t for t in team_docs if (t.get("sport") or "football").lower() == "football"]
+    )
+    if n_docs is not None:
+        blob = json.dumps(identity, ensure_ascii=False, sort_keys=True)
+        if len(blob.encode("utf-8")) <= _UEFA_IDENTITY_MAX_JSON:
+            try:
+                col("api_meta").document(_UEFA_IDENTITY_DOC).set(
+                    {"n_docs": n_docs, "built_at": now.isoformat(), "map_json": blob})
+            except Exception:
+                logger.warning("collect.uefa: no se pudo guardar el mapa de identidad", exc_info=True)
+    return identity
+
+
 async def _collect_uefa() -> None:
     """
     Fixtures y resultados de CL/EL/ECL y Nations League (NL) desde allsportsapi2 (espejo
@@ -1672,10 +1717,7 @@ async def _collect_uefa() -> None:
     # Paginado (shared.firestore_client.iter_all): team_stats tiene 2.245 docs y
     # creciendo — mismo patrón que el 504 de calculate_metrics/_alerted_poly_ids.
     try:
-        team_docs = [d.to_dict() or {} for d in iter_all("team_stats")]
-        identity = build_identity_map(
-            [t for t in team_docs if (t.get("sport") or "football").lower() == "football"]
-        )
+        identity = _uefa_identity_map()
     except Exception:
         logger.error("collect.uefa: no se pudo construir el mapa de identidad", exc_info=True)
         return
