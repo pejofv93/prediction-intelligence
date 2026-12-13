@@ -173,6 +173,38 @@ def read_seasons(collection: str, base: tuple, seasons: list) -> list[dict]:
         return [s.to_dict() or {} for s in iter_all(collection, where=base)]
 
 
+PP_REUSE_MAX_H = 20     # como mucho tantas horas reutilizando jugadores sin recargar hl_match_players
+
+
+def _pp_counts(fx: list[dict]) -> dict[str, int]:
+    """{div: documentos de hl_match_players de las temporadas recientes} de las ligas con partido: una
+    consulta de recuento por liga (~1 lectura por cada 1.000 documentos)."""
+    from analyzers import player_preview as pp
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    from shared.firestore_client import col
+    vals = season_values(set(str(s) for s in pp.RECENT_SEASONS))
+    out = {}
+    for div in sorted({f["div"] for f in fx if f.get("div")}):
+        q = (col("hl_match_players").where(filter=FieldFilter("div", "==", div))
+             .where(filter=FieldFilter("season", "in", vals)))
+        out[div] = int(q.count().get()[0][0].value)
+    return out
+
+
+def pp_reusable(state: dict, counts: Optional[dict], now: datetime) -> bool:
+    """True si hl_match_players no ha cambiado (mismos recuentos en todas las ligas con partido) desde la
+    última carga y esa carga tiene menos de PP_REUSE_MAX_H horas: los jugadores de cada ficha serían
+    los mismos, así que se reutilizan los que ya tiene (13-dic, cuota gratis de Firestore)."""
+    prev = state.get("pp") or {}
+    if not counts or not prev.get("counts") or not prev.get("loaded_at"):
+        return False
+    try:
+        fresh = now - _parse(prev["loaded_at"]) < timedelta(hours=PP_REUSE_MAX_H)
+    except (TypeError, ValueError):
+        return False
+    return fresh and all(prev["counts"].get(div) == n for div, n in counts.items())
+
+
 def _pp_load(fx: list[dict], now: datetime):
     """Carga hl_match_players, construye History y mapeo (div, equipo)→hl_id.
     Devuelve (hist, names, hl_of, labels) o (None, None, None, None) si no hay datos o sin ⭐."""
@@ -510,10 +542,22 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
     if existing is None:
         existing = _get_many(PREVIEWS, [m["match_id"] for m in fx])
 
-    # Jugadores (pp-v1): carga hl_match_players una vez si el backtest existe.
+    # Jugadores (pp-v1): carga hl_match_players una vez si el backtest existe, salvo que no haya
+    # cambiado desde la última carga: entonces cada ficha conserva los jugadores que ya tiene.
     pp_hist = pp_names = pp_hl_of = pp_labels = None
     try:
-        pp_hist, pp_names, pp_hl_of, pp_labels = _pp_load(fx, now)
+        pp_counts = _pp_counts(fx) if fx else None
+    except Exception:
+        logger.warning("match_previews: recuento de hl_match_players no disponible; se carga", exc_info=True)
+        pp_counts = None
+    pp_reuse = pp_reusable(state, pp_counts, now)
+    pp_state = state.get("pp") if pp_reuse else None
+    summary["players"] = "reutilizados (hl_match_players sin cambios)" if pp_reuse else "cargados"
+    try:
+        if not pp_reuse:
+            pp_hist, pp_names, pp_hl_of, pp_labels = _pp_load(fx, now)
+            if pp_counts:
+                pp_state = {"counts": pp_counts, "loaded_at": now.isoformat()}
     except Exception as _pp_exc:
         logger.error("match_previews: jugadores no disponibles — %s", _pp_exc, exc_info=True)
         _tg_url = os.environ.get("TELEGRAM_BOT_URL", "")
@@ -549,7 +593,10 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
                                 labels=labels, odds=f.get("odds"))
         player_pill = None
         pp_players_data = None
-        if pp_hist is not None:
+        if pp_reuse:
+            prev_doc = existing.get(mid) or {}
+            player_pill, pp_players_data = prev_doc.get("player_pill"), prev_doc.get("pp_players")
+        elif pp_hist is not None:
             try:
                 player_pill = _pp_pill(pp_hist, pp_names, pp_hl_of, pp_labels, f, season)
                 pp_players_data = _pp_players_data(pp_hist, pp_names, pp_hl_of, pp_labels, f, season)
@@ -585,7 +632,8 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
         try:
             _set_docs(PREVIEWS, to_write)
             _set_docs(STATE, {"previews": {"hl_checked_at": merge_checks(state, fixtures.get("hl_checked", []), now),
-                                           "last_run": now.isoformat(), "last_counts": dict(counts)}})
+                                           "last_run": now.isoformat(), "last_counts": dict(counts),
+                                           **({"pp": pp_state} if pp_state else {})}})
         except Exception as e:
             logger.error("match_previews: error escribiendo", exc_info=True)
             summary["errors"].append(f"escritura: {e}")
