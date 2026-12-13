@@ -270,17 +270,32 @@ def _write_grade(doc_id: str, sig: dict, result: str, source: str, extra: dict |
         logger.error("trend_grader: error guardando trend_accuracy_log %s", doc_id, exc_info=True)
 
 
+def _read_accuracy_log() -> list[dict] | None:
+    from shared.firestore_client import col
+    try:
+        return [d.to_dict() or {} for d in col("trend_accuracy_log").stream()]
+    except Exception:
+        logger.error("trend_grader: error leyendo trend_accuracy_log (cada paso lo leerá por su cuenta)",
+                     exc_info=True)
+        return None
+
+
 async def run_trend_grader() -> dict:
     """Punto de entrada del job periódico (/run-trend-grade)."""
     series_result = await grade_series_signals()
     rolling_result = await grade_rolling_signals()
+
+    # trend_accuracy_log se lee UNA vez, ya con las graduaciones de arriba, y se pasa a la
+    # calibración, las promociones y los resúmenes (13-dic, cuota gratis de Firestore: antes
+    # lo leía entero cada uno, 3-4 veces por pasada). Si falla, cada uno lo lee como antes.
+    log_rows = _read_accuracy_log()
 
     # Auto-calibración por mercado (analyzers/trend_calibration.py) — recalcula
     # con el trend_accuracy_log ya actualizado por las dos graduaciones de
     # arriba. Aislada: un fallo aquí no debe tirar la graduación en sí.
     try:
         from analyzers.trend_calibration import run_trend_calibration
-        calibration_result = await run_trend_calibration()
+        calibration_result = await run_trend_calibration(log_rows=log_rows)
     except Exception:
         logger.error("trend_grader: error en auto-calibración", exc_info=True)
         calibration_result = {"markets_updated": 0, "error": "unhandled"}
@@ -289,7 +304,7 @@ async def run_trend_grader() -> dict:
     # solo promueve las confirmadas. Antes del resumen para que este vea el estado nuevo.
     try:
         from analyzers.trend_variants import evaluate_promotions
-        promotion_result = await evaluate_promotions()
+        promotion_result = await evaluate_promotions(log_rows=log_rows)
     except Exception:
         logger.error("trend_grader: error evaluando promociones", exc_info=True)
         promotion_result = {"error": "unhandled"}
@@ -298,7 +313,7 @@ async def run_trend_grader() -> dict:
     # graduar y calibrar para que incluya el fin de semana. Aislado igual.
     try:
         from analyzers.trend_weekly import run_trend_weekly_summary
-        weekly_result = await run_trend_weekly_summary()
+        weekly_result = await run_trend_weekly_summary(log_rows=log_rows)
     except Exception:
         logger.error("trend_grader: error en resumen semanal", exc_info=True)
         weekly_result = {"sent": False, "reason": "unhandled"}
@@ -307,7 +322,7 @@ async def run_trend_grader() -> dict:
     # marca por día). Aislado igual.
     try:
         from analyzers.trend_daily import run_trend_daily_summary
-        daily_result = await run_trend_daily_summary()
+        daily_result = await run_trend_daily_summary(log_rows=log_rows)
     except Exception:
         logger.error("trend_grader: error en resumen diario", exc_info=True)
         daily_result = {"sent": False, "reason": "unhandled"}

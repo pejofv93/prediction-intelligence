@@ -225,13 +225,14 @@ def promotion_status(shadow_rows: list[dict], active: dict[str, str]) -> list[di
     return out
 
 
-async def evaluate_promotions() -> dict:
+async def evaluate_promotions(log_rows: list[dict] | None = None) -> dict:
     """Recalcula el estado de las variantes y promueve solo las LISTAS que el usuario
     ha confirmado una a una. No hay promoción automática."""
     from shared.firestore_client import col
 
     try:
-        shadow_rows = [r for r in (d.to_dict() or {} for d in col("trend_accuracy_log").stream())
+        rows = log_rows if log_rows is not None else (d.to_dict() or {} for d in col("trend_accuracy_log").stream())
+        shadow_rows = [r for r in rows
                        if r.get("shadow") and not r.get("duplicate_of")]
     except Exception:
         logger.error("trend_variants: error leyendo datos de promoción", exc_info=True)

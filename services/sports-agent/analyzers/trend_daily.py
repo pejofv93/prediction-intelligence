@@ -149,7 +149,7 @@ def build_daily_summary(log_rows: list[dict], day_rows: list[dict], pending: lis
     return "\n".join(lines)
 
 
-async def run_trend_daily_summary(force: bool = False) -> dict:
+async def run_trend_daily_summary(force: bool = False, log_rows: list[dict] | None = None) -> dict:
     """Envía el diario salvo los lunes (sale el semanal), una vez por día."""
     from shared.firestore_client import col
 
@@ -168,7 +168,8 @@ async def run_trend_daily_summary(force: bool = False) -> dict:
     period_from_iso = prev_cutoff or (now - timedelta(days=1)).isoformat()
 
     try:
-        all_rows = [r for r in (d.to_dict() or {} for d in col("trend_accuracy_log").stream())
+        rows = log_rows if log_rows is not None else (d.to_dict() or {} for d in col("trend_accuracy_log").stream())
+        all_rows = [r for r in rows
                     if not_duplicate(r)]
         log_rows = [r for r in all_rows if counts_in_feed(r)]
         all_pending = [s for s in (d.to_dict() or {} for d in

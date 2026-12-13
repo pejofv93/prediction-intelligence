@@ -326,7 +326,7 @@ def _week_key(now: datetime) -> str:
     return f"{year}-W{week:02d}"
 
 
-async def run_trend_weekly_summary(force: bool = False) -> dict:
+async def run_trend_weekly_summary(force: bool = False, log_rows: list[dict] | None = None) -> dict:
     """
     Envía el resumen si es lunes (UTC) o force=True. La marca de la semana se crea
     con create() ANTES de enviar: si dos ejecuciones del grader coinciden, solo una
@@ -349,7 +349,8 @@ async def run_trend_weekly_summary(force: bool = False) -> dict:
     period_from_iso = prev_cutoff or (now - timedelta(days=7)).isoformat()
 
     try:
-        all_rows = [r for r in (d.to_dict() or {} for d in col("trend_accuracy_log").stream())
+        rows = log_rows if log_rows is not None else (d.to_dict() or {} for d in col("trend_accuracy_log").stream())
+        all_rows = [r for r in rows
                     if not_duplicate(r)]
         log_rows = [r for r in all_rows if counts_in_feed(r)]
         all_pending = [s for s in (d.to_dict() or {} for d in

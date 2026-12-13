@@ -185,7 +185,7 @@ def _calibrate_one(rows: list[dict], fixed_threshold: float, target: float) -> d
             "threshold_effective": fixed_threshold, "status": "below_target"}
 
 
-async def run_trend_calibration() -> dict:
+async def run_trend_calibration(log_rows: list[dict] | None = None) -> dict:
     """Punto de entrada — se llama al final de trend_grader.run_trend_grader(),
     una vez al día tras graduar. Recorre TREND_MARKET_FIXED_THRESHOLD (los 14
     mercados del feed) y escribe/actualiza un doc por mercado."""
@@ -197,8 +197,9 @@ async def run_trend_calibration() -> dict:
     active = active_rules()
     by_market: dict[str, list[dict]] = {}
     try:
-        for d in col("trend_accuracy_log").stream():
-            row = d.to_dict() or {}
+        # log_rows: trend_accuracy_log ya leído en esta pasada (run_trend_grader); None → se lee aquí.
+        rows = log_rows if log_rows is not None else (d.to_dict() or {} for d in col("trend_accuracy_log").stream())
+        for row in rows:
             market = row.get("market")
             if not market or row.get("result") not in ("hit", "miss"):
                 continue  # "void" (DNB anulado por empate) fuera, igual que el dashboard
