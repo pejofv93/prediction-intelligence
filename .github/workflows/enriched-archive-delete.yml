@@ -1,0 +1,42 @@
+# Borra los 43.044 enriched_matches archivados el 13-dic (scripts/ops/enriched_archive_delete.py).
+# Lista cerrada: mismo corte, mismo número y misma huella de ids que el manifiesto de la exportación; si
+# algo no coincide, no borra nada. Sin confirmar=BORRAR solo cuenta. Log: solo números. Manual.
+name: enriched-archive-delete
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: "Escribe BORRAR para borrar (vacío = solo contar)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  borrar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Contar y borrar
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          CONFIRMAR: ${{ inputs.confirmar }}
+          PYTHONIOENCODING: utf-8
+        run: python scripts/ops/enriched_archive_delete.py

@@ -96,6 +96,8 @@ CODE = [
     ("upcoming_matches", [("sport", "==", S("tennis")), ("status", "in", [S("SCHEDULED"), S("TIMED")])], [], None, False),
     ("upcoming_matches", [("status", "==", S("SCHEDULED"))], [], None, False),
     ("upcoming_matches", [("source", "==", S("allsports_uefa"))], [], None, False),
+    # enriched_matches no tiene campo status (13-dic): esta consulta devuelve 0 en las dos bases. Se deja
+    # para comparar igual; los partidos anteriores al 2026-10-14 están archivados fuera de Firestore.
     ("enriched_matches", [("status", "in", [S("SCHEDULED"), S("TIMED")])], [], None, False),
     ("shadow_trades", [("result", "in", [S("win"), S("loss")])], [("closed_at", "DESC")], CAP, True),
     ("shadow_trades", [("result", "!=", NULL)], [], None, False),

@@ -72,7 +72,11 @@ jobs:
           print("2. ENRICHED_MATCHES — cobertura con distintos umbrales")
           print("="*60)
 
-          enriched_docs = list(col("enriched_matches").stream())
+          # Solo partidos de hoy en adelante: los antiguos están archivados fuera de Firestore (13-dic).
+          import datetime as _dt
+          from google.cloud.firestore_v1.base_query import FieldFilter
+          _today = _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+          enriched_docs = list(col("enriched_matches").where(filter=FieldFilter("match_date", ">=", _today)).stream())
           total_em      = len(enriched_docs)
 
           both5 = both3 = both1 = poisson_not_none = 0
@@ -93,7 +97,7 @@ jobs:
 
               valid_for_signal.append((d, h_rm, a_rm))
 
-          print(f"Total enriched_matches     : {total_em}")
+          print(f"Total enriched_matches (desde hoy): {total_em}")
           print(f"  Ambos >= 5 (umbral ant.)  : {both5}")
           print(f"  Ambos >= 3 (umbral nuevo) : {both3}")
           print(f"  Ambos >= 1                : {both1}")

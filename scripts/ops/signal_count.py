@@ -124,14 +124,19 @@ def main() -> int:
     # cuando no hay ajuste real. Numerador: solo envíos de esos mismos partidos (match_id).
     match_fit: dict[str, tuple[str, str]] = {}
     hi = now + timedelta(days=7)
-    for doc in iter_all("enriched_matches"):
-        d = doc.to_dict() or {}
+    # Desde el inicio de la ventana (13-dic: los partidos antiguos están archivados fuera de Firestore;
+    # ENRICHED_ARCHIVE=ruta del fichero para contarlos si la ventana empieza antes del corte).
+    from enriched_archive_read import enriched_since
+    em_docs, em_note = enriched_since(since.date().isoformat())
+    if em_note:
+        print(em_note)
+    for doc_id, d in em_docs:
         md = _dt(d.get("match_date"))
         if md is None or not (since <= md < hi) or not is_football(d):
             continue
         ea = _dt(d.get("enriched_at"))
         fit = "lbfgs-l2-v1" if (d.get("poisson_fit") or (ea and ea >= split)) else "nelder-mead-2000"
-        match_fit[doc.id] = (fit, str(d.get("league") or "?"))
+        match_fit[doc_id] = (fit, str(d.get("league") or "?"))
     analyzed = Counter(f for f, _ in match_fit.values())
     analyzed_lg = Counter(match_fit.values())
     sent_m: Counter = Counter()
