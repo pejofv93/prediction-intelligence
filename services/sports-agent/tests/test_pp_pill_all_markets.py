@@ -125,5 +125,42 @@ def test_pp_load_sin_estrellas_ya_no_devuelve_none(monkeypatch):
     assert st._pp_load(fx, datetime(2026, 12, 17, tzinfo=timezone.utc)) == (None, None, None, None)
 
 
+@pytest.mark.parametrize("encendido", [False, True])
+def test_pp_load_partido_a_partido_igual_que_todo_junto(monkeypatch, encendido):
+    """La carga partido a partido (memoria) da el mismo historial que games_from_docs de la lista entera,
+    aunque la copia venga desordenada y con partidos de hoy o futuros."""
+    import random
+    from analyzers import match_preview_players_ref as pr
+    if encendido:
+        monkeypatch.setattr(pp, "MARKETS", pp.ALL_MARKETS)
+        monkeypatch.setattr(pp, "STATS", pp.ALL_STATS)
+    docs = _docs("2526", date(2025, 8, 15), seed=1) + _docs("2627", date(2026, 8, 15), rounds=20, seed=2)
+    for d in docs:
+        for t in d["teams"]:
+            t["team"] = {1: "A", 2: "B"}.get(t["team_id"], f"T{t['team_id']}")
+    random.Random(3).shuffle(docs)
+    now = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    monkeypatch.setattr(st, "_get_doc", lambda coll, doc_id: {"labels": _labels(LABEL_EDGE)})
+    monkeypatch.setattr(pr, "cached_box_docs", lambda src, now, save=False: docs)
+    monkeypatch.setattr(pr, "players_source", lambda: None)
+    fx = [{"div": "SP1", "home_team": "A", "away_team": "B"}]
+    hist, names, hl_of, labels = st._pp_load(fx, now)
+
+    old, old_names = pp.History(), {}
+    games = pp.games_from_docs(docs)
+    for g in games:
+        if g["date"] < "2026-12-17":
+            old.update(g)
+            old_names.update({p["pid"]: p["name"] for s in ("home", "away") for p in g[s]["players"]})
+    assert names == old_names and hl_of == st._pp_team_to_hl(games, fx)
+    assert st._pp_players_data(hist, names, hl_of, labels, FX, "2627") == \
+        st._pp_players_data(old, old_names, hl_of, labels, FX, "2627")
+    assert st._pp_pill(hist, names, hl_of, labels, FX, "2627") == st._pp_pill(old, old_names, hl_of, labels, FX, "2627")
+    for tid in (1, 2, 3, 4):
+        for pid in hist.candidates(tid) + hist.gk_candidates(tid):
+            assert hist.predict("SP1", "2627", "home", tid, 5 - tid, pid) == \
+                old.predict("SP1", "2627", "home", tid, 5 - tid, pid)
+
+
 def test_interruptor_sigue_apagado():
     assert pp.NEW_MARKETS_LIVE is False

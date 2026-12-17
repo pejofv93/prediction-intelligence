@@ -204,22 +204,29 @@ def _pp_load(fx: list[dict], now: datetime, save: bool = False):
     if not fixture_divs:
         return None, None, None, None
     recent = set(str(s) for s in pp.RECENT_SEASONS)
-    games = pp.games_from_docs(d for d in pr.cached_box_docs(pr.players_source(), now, save)
-                               if d.get("div") in fixture_divs and str(d.get("season", "")) in recent)
-    if not games:
+    docs = sorted((d for d in pr.cached_box_docs(pr.players_source(), now, save)
+                   if d.get("div") in fixture_divs and str(d.get("season", "")) in recent),
+                  key=lambda d: (str(d.get("date") or "")[:10], str(d.get("match_id"))))
+
+    # Partido a partido (17-dic, memoria): antes se convertían todos los box scores a la vez
+    # (games_from_docs de la lista entera) y el pico era esa lista + el historial; con los mercados
+    # nuevos cada jugador lleva 10 estadísticas. Mismo orden (fecha, match_id) que games_from_docs.
+    today = now.date().isoformat()
+    hist, names, teams = pp.History(), {}, []
+    for d in docs:
+        for g in pp.games_from_docs((d,)):
+            teams.append({"div": g["div"], **{s: {"team_id": g[s]["team_id"], "team": g[s]["team"]}
+                                              for s in ("home", "away")}})
+            if g["date"] >= today:
+                continue
+            hist.update(g)
+            for side in ("home", "away"):
+                for p in g[side]["players"]:
+                    names[p["pid"]] = p["name"]
+    if not teams:
         return None, None, None, None
 
-    today = now.date().isoformat()
-    hist, names = pp.History(), {}
-    for g in games:
-        if g["date"] >= today:
-            continue
-        hist.update(g)
-        for side in ("home", "away"):
-            for p in g[side]["players"]:
-                names[p["pid"]] = p["name"]
-
-    hl_of = _pp_team_to_hl(games, fx)
+    hl_of = _pp_team_to_hl(teams, fx)
     return hist, names, hl_of, pp_labels
 
 
