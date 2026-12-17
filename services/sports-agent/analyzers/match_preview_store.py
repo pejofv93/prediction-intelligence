@@ -50,6 +50,9 @@ GRADE_LOOKBACK_DAYS = 14
 HL_RECHECK_H = 20                   # (liga, día) mirado en Highlightly hace menos → no se repite
 _HTTP_TIMEOUT = 30.0
 REVIEW_DIVS = ("N1", "P1")          # DED y PPL: alias a revisar aparte en el dry-run
+# Mitades (17-dic): apagadas hasta ver su backtest (only=half). Encendidas, las fichas de las 8 ligas las
+# calculan y la web y Telegram las enseñan (píldora solo con ventaja medida).
+HALVES_LIVE = False
 
 
 def backtest_doc_id(version: str = mp.MODEL_VERSION) -> str:
@@ -410,8 +413,20 @@ def _set_docs(collection: str, docs: dict[str, dict]) -> None:
 
 # ── 1. Backtest → etiquetas ────────────────────────────────────────────────────
 
+def merge_half_metrics(old_doc: Optional[dict], half: dict[str, dict]) -> dict:
+    """Métricas del doc de backtest con las de las mitades puestas encima: las de los demás mercados se
+    quedan como estaban (sus ⭐ no cambian por calcular solo las mitades)."""
+    keep = {k: v for k, v in ((old_doc or {}).get("metrics") or {}).items()
+            if not str(v.get("market", "")).startswith(tuple(f"{s}_" for s in mp.HALF_STATS))}
+    return {**keep, **half}
+
+
 async def run_match_preview_backtest(dry_run: bool = True, now: Optional[datetime] = None,
-                                     matches: Optional[list[dict]] = None) -> dict:
+                                     matches: Optional[list[dict]] = None, only: str = "",
+                                     old_doc: Optional[dict] = None) -> dict:
+    """only="half": solo los mercados de mitades, añadidos al doc existente (17-dic); "" = todo."""
+    if only not in ("", "half"):
+        return {"ok": False, "errors": [f"only desconocido: {only!r}"]}
     now = now or _now()
     cur = _season_now(now)
     season = mp.prev_season(cur)
@@ -434,9 +449,11 @@ async def run_match_preview_backtest(dry_run: bool = True, now: Optional[datetim
         summary.update(ok=False, errors=[f"faltan CSV: {failed} — no se calcula con datos parciales"])
         return summary
     hist = mp.History(matches)
-    rows = await asyncio.to_thread(mp.backtest_rows, hist, seasons)
+    keys = mp.HALF_STATS if only == "half" else mp.LEAGUE_STATS
+    rows = await asyncio.to_thread(mp.backtest_rows, hist, seasons, stats_keys=keys)
     metrics = mp.market_metrics(rows)
     labels = mp.labels_from_metrics(metrics)
+    summary["only"] = only or "todo"
     edge = sorted(f"{m}|{d}" for (m, d), lab in labels.items() if lab == mp.LABEL_EDGE)
     summary.update(n_rows=len(rows), n_matches=len({r[7] for r in rows}), edge_cells=edge,
                    by_market={k: {f: v[f] for f in ("n_matches", "bss_vs_league", "ci_lo", "ci_hi", "ci_label", "label")}
@@ -444,6 +461,14 @@ async def run_match_preview_backtest(dry_run: bool = True, now: Optional[datetim
     doc = {"model_version": mp.MODEL_VERSION, "kind": "backtest", "seasons": list(seasons),
            "params": {"k": mp.SHRINK_K, "min_cur": mp.MIN_CUR, "rule": "IC95 por partido < 0 en la liga y en el conjunto"},
            "n_rows": len(rows), "metrics": metrics, "computed_at": now.isoformat()}
+    if only == "half":
+        if old_doc is None:
+            old_doc = _get_doc(METRICS, backtest_doc_id())
+        if not old_doc or not old_doc.get("metrics"):
+            summary.update(ok=False, errors=["no hay backtest previo al que añadir las mitades"])
+            return summary
+        doc = {**old_doc, "metrics": merge_half_metrics(old_doc, metrics),
+               "half_computed_at": now.isoformat(), "half_n_rows": len(rows)}
     if not dry_run:
         _set_docs(METRICS, {backtest_doc_id(): doc})
     summary["written"] = 0 if dry_run else 1
@@ -590,7 +615,8 @@ async def run_match_previews(dry_run: bool = True, now: Optional[datetime] = Non
                                         "src": [f.get("src_home"), f.get("src_away")]})
             continue
         pred = mp.predict_match(hist, f["div"], season, f["date"], f["home_team"], f["away_team"],
-                                labels=labels, odds=f.get("odds"))
+                                labels=labels, odds=f.get("odds"),
+                                stats_keys=mp.LEAGUE_STATS if HALVES_LIVE else mp.STATS)
         player_pill = None
         pp_players_data = None
         if pp_reuse:
@@ -817,7 +843,8 @@ def web_match(p: dict) -> dict:
         # Baloncesto (bp-v1): puntos, rebotes, asistencias y triples (módulo puro, sin red).
         from analyzers.basket_preview import STATS as stat_keys
     else:
-        stat_keys = mp.STATS
+        # Mitades (17-dic): solo si la ficha las trae (8 ligas); el resto de grupos no las calcula.
+        stat_keys = mp.STATS + tuple(s for s in mp.HALF_STATS if s in (p.get("stats") or {}))
     for s in stat_keys:
         b = (p.get("stats") or {}).get(s) or {}
         if not b.get("available"):

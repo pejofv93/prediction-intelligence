@@ -41,6 +41,10 @@ MIN_LEAGUE_MATCHES = 40
 Z95 = 1.96
 
 STATS = ("goals", "corners", "cards", "shots", "sot", "fouls")
+# Mitades (17-dic): goles de la 1ª parte (HTHG/HTAG del CSV) y de la 2ª (finales − descanso). Solo
+# fichas de las 8 ligas (CSV de football-data); femenino, copas, Europa y selecciones siguen con STATS.
+HALF_STATS = ("ht_goals", "h2_goals")
+LEAGUE_STATS = STATS + HALF_STATS
 LINES: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {   # (por equipo, total)
     "goals":   ((0.5, 1.5, 2.5),           (1.5, 2.5, 3.5)),
     "corners": ((3.5, 4.5, 5.5, 6.5),      (8.5, 9.5, 10.5, 11.5)),
@@ -48,6 +52,8 @@ LINES: dict[str, tuple[tuple[float, ...], tuple[float, ...]]] = {   # (por equip
     "shots":   ((8.5, 10.5, 12.5, 14.5),   (20.5, 22.5, 24.5, 26.5)),
     "sot":     ((2.5, 3.5, 4.5, 5.5),      (6.5, 7.5, 8.5, 9.5)),
     "fouls":   ((9.5, 10.5, 11.5, 12.5, 13.5), (20.5, 22.5, 24.5)),
+    "ht_goals": ((0.5, 1.5),               (0.5, 1.5, 2.5)),
+    "h2_goals": ((0.5, 1.5),               (0.5, 1.5, 2.5)),
 }
 # r de la binomial negativa (método de momentos, temporada 24/25, 8 ligas). Sin entrada = Poisson.
 DISPERSION: dict[tuple[str, str], float] = {
@@ -74,18 +80,25 @@ def prev_season(season: str) -> str:
 
 # ── Datos: filas equipo-partido (fdco_team_matches) → partidos ──────────────────
 
+def _second_half(total, ht):
+    return None if total is None or ht is None or ht > total else total - ht
+
+
 def matches_from_team_rows(rows: Iterable[dict]) -> list[dict]:
     """Filas de fdco_team_matches (una por equipo) → un registro por partido con lo del local
-    (h) y lo del visitante (a). Solo hace falta la fila del local."""
+    (h) y lo del visitante (a). Solo hace falta la fila del local. Lleva también las mitades
+    (ht_goals del CSV; h2_goals = goles finales − descanso)."""
     out = []
     for r in rows:
         if r.get("side") != "home":
             continue
+        h = {s: r.get(f"{s}_for") for s in STATS}
+        a = {s: r.get(f"{s}_against") for s in STATS}
+        h["ht_goals"], a["ht_goals"] = r.get("ht_goals_for"), r.get("ht_goals_against")
+        h["h2_goals"], a["h2_goals"] = _second_half(h["goals"], h["ht_goals"]), _second_half(a["goals"], a["ht_goals"])
         out.append({
             "div": r["div"], "season": r["season"], "date": r["match_date"],
-            "home": r["team"], "away": r["opponent"],
-            "h": {s: r.get(f"{s}_for") for s in STATS},
-            "a": {s: r.get(f"{s}_against") for s in STATS},
+            "home": r["team"], "away": r["opponent"], "h": h, "a": a,
         })
     return out
 
@@ -117,9 +130,9 @@ class History:
         if len(ms) < MIN_LEAGUE_MATCHES and self.by_ds.get((div, prev_season(season))):
             ms = self.by_ds[(div, prev_season(season))]
         out = {}
-        for s in STATS:
-            h = [m["h"][s] for m in ms if m["h"][s] is not None]
-            a = [m["a"][s] for m in ms if m["a"][s] is not None]
+        for s in LEAGUE_STATS:
+            h = [m["h"].get(s) for m in ms if m["h"].get(s) is not None]
+            a = [m["a"].get(s) for m in ms if m["a"].get(s) is not None]
             out[s] = (sum(h) / len(h) if h else None, sum(a) / len(a) if a else None)
         self._lm[key] = out
         return out
@@ -143,7 +156,7 @@ class History:
         sa = sd = sw = 0.0
         for w, m, v in hist:
             o = "a" if v == "h" else "h"
-            yf, ya = m[v][stat], m[o][stat]
+            yf, ya = m[v].get(stat), m[o].get(stat)
             if yf is None or ya is None:
                 continue
             lh, la = self.league_means(m["div"], m["season"], before if m["season"] == season else None)[stat]
@@ -175,9 +188,10 @@ class History:
             for w, ms in sources:
                 for m in ms:
                     if side:
-                        y = m[side][stat]
+                        y = m[side].get(stat)
                     else:
-                        y = None if m["h"][stat] is None or m["a"][stat] is None else m["h"][stat] + m["a"][stat]
+                        hy, ay = m["h"].get(stat), m["a"].get(stat)
+                        y = None if hy is None or ay is None else hy + ay
                     if y is not None:
                         vals.append((w, y))
             self._lv[key] = vals
@@ -224,10 +238,11 @@ def market_prob_over25(odds: Optional[dict]) -> Optional[float]:
 def predict_match(hist: History, div: str, season: str, match_date: str, home: str, away: str,
                   labels: Optional[dict[tuple[str, str], str]] = None,
                   odds: Optional[dict] = None, k: float = SHRINK_K, lines: Optional[dict] = None,
-                  dispersion: Optional[dict] = None) -> dict:
+                  dispersion: Optional[dict] = None, stats_keys: Iterable[str] = STATS) -> dict:
     """
     Ficha del partido con lo jugado ANTES de match_date (fecha ISO del partido).
     lines/dispersion: None = las de mp-v1 (LINES, DISPERSION); el femenino pasa las suyas.
+    stats_keys: mercados a calcular (las fichas de las 8 ligas pasan LEAGUE_STATS, con las mitades).
     labels: {(mercado, div): "ventaja medida" | "solo referencia"} (de match_preview_metrics);
             lo que no esté = "solo referencia".
     """
@@ -246,7 +261,7 @@ def predict_match(hist: History, div: str, season: str, match_date: str, home: s
 
     means = hist.league_means(div, season, match_date)
     stats: dict = {}
-    for s in STATS:
+    for s in stats_keys:
         lh, la = means[s]
         if not lh or not la:
             stats[s] = {"available": False, "reason": "sin media de liga"}
@@ -303,7 +318,8 @@ def predict_match(hist: History, div: str, season: str, match_date: str, home: s
 # ── Backtest walk-forward y etiquetas por mercado y liga ───────────────────────
 
 def backtest_rows(hist: History, seasons: Iterable[str], divs: Iterable[str] = tuple(MAIN_DIVS),
-                  k: float = SHRINK_K, lines: Optional[dict] = None, dispersion: Optional[dict] = None) -> list[tuple]:
+                  k: float = SHRINK_K, lines: Optional[dict] = None, dispersion: Optional[dict] = None,
+                  stats_keys: Iterable[str] = STATS) -> list[tuple]:
     """Cada partido de `seasons` predicho solo con lo anterior (los dos equipos con al menos
     MIN_CUR partidos de la temporada actual). Fila por línea:
     (season, div, mercado, línea, y(0/1), p_liga, p_modelo, match_key).
@@ -321,9 +337,9 @@ def backtest_rows(hist: History, seasons: Iterable[str], divs: Iterable[str] = t
                     continue
                 mk_id = f"{season}_{div}_{d}_{m['home']}"
                 means = hist.league_means(div, season, d)
-                for s in STATS:
+                for s in stats_keys:
                     lh, la = means[s]
-                    if m["h"][s] is None or m["a"][s] is None or not lh or not la:
+                    if m["h"].get(s) is None or m["a"].get(s) is None or not lh or not la:
                         continue
                     ah, dh, _ = hist.indices(hh, s, d, season, k)
                     aa, da, _ = hist.indices(ha, s, d, season, k)

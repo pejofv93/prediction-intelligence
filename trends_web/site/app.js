@@ -186,7 +186,11 @@ function closeTeam() { $("team").hidden = true; }
 
 // ── Vista "Partidos": fichas de partido ─────────────────────────────────────
 const STAT_NAMES = { corners: "Córners", cards: "Tarjetas", fouls: "Faltas", shots: "Remates",
-                     sot: "Remates a puerta", goals: "Goles" };
+                     sot: "Remates a puerta", goals: "Goles",
+                     // Mitades (17-dic): solo las fichas de las 8 ligas las traen; el resto no pinta su tarjeta.
+                     ht_goals: "Goles 1ª parte", h2_goals: "Goles 2ª parte" };
+const HALF_STATS = ["ht_goals", "h2_goals"];
+const ZERO_HALF_OK = (stat) => stat === "goals" || HALF_STATS.includes(stat);   // "marca" en la línea 0,5
 // Jugadores (pp-v1): mercados en orden de columna de la tabla.
 const PP_MARKETS = ["shots_player", "sot_player", "off_player", "goals_player", "assists_player"];
 const PP_MK_SHORT = { shots_player: "Rem", sot_player: "Puerta", off_player: "Fuera", goals_player: "Goles", assists_player: "Asist" };
@@ -342,12 +346,15 @@ function initials(name) {
 const PILL_MIN = 0.60, PILL_MAX = 0.90, PILL_MAX_N = 5;
 const PILL_NOUN = { corners: "córners", cards: "tarjetas", fouls: "faltas", shots: "remates",
                     sot: "remates a puerta", goals: "goles",
+                    ht_goals: "goles en la 1ª parte", h2_goals: "goles en la 2ª parte",
                     pts: "puntos", reb: "rebotes", ast: "asistencias", fg3m: "triples" };
 const STAR_LEGEND = "⭐ = el modelo acierta más que la media de la liga";
+const HALF_WHEN = { ht_goals: " en la 1ª parte", h2_goals: " en la 2ª parte" };
 function pillBody(team, stat, ln) {
-  return stat === "goals" && ln === 0.5
-    ? [`${team} `, el("b", { text: "marca" }), " al menos 1 gol"]
-    : [`${team} más de `, el("b", { text: num(ln) }), ` ${PILL_NOUN[stat]}`];
+  if (ln === 0.5 && ZERO_HALF_OK(stat))
+    return stat === "goals" ? [`${team} `, el("b", { text: "marca" }), " al menos 1 gol"]
+      : [`${team} `, el("b", { text: "marca" }), HALF_WHEN[stat]];
+  return [`${team} más de `, el("b", { text: num(ln) }), ` ${PILL_NOUN[stat]}`];
 }
 function matchPills(m) {
   if (m.low_sample) return [];
@@ -358,7 +365,7 @@ function matchPills(m) {
     for (const side of ["home", "away"]) {
       const blk = s.blocks[side] || {};
       if (blk.label !== "ventaja medida") continue;
-      const ok = (blk.lines || []).filter(([ln, pm]) => pm >= PILL_MIN && pm <= PILL_MAX && (ln !== 0.5 || stat === "goals"));
+      const ok = (blk.lines || []).filter(([ln, pm]) => pm >= PILL_MIN && pm <= PILL_MAX && (ln !== 0.5 || ZERO_HALF_OK(stat)));
       if (!ok.length) continue;
       const [ln, pm] = ok.reduce((x, y) => (y[0] > x[0] ? y : x));
       out.push({ side, body: pillBody(m[side], stat, ln), p: pm });
@@ -527,7 +534,8 @@ function renderMatch() {
         : el("p", { class: "muted", text: m.low_sample ? "Sin tendencias: muestra insuficiente."
             : "Ningún mercado con ventaja medida entre el 60 % y el 90 % en este partido." })),
     el("p", { class: "hint", text: "Número esperado de cada equipo, su línea y el % de que haya MÁS. En el centro, el total del partido." }),
-    ...Object.keys(statNames(m)).map((k) => marketCard(m, k, [c1, c2])),
+    ...Object.keys(statNames(m)).filter((k) => !HALF_STATS.includes(k) || m.stats[k])
+      .map((k) => marketCard(m, k, [c1, c2])),
     playerSection(m),
     el("p", { class: "hint", text: `Datos hasta ${m.data_cutoff || "—"}. Solo estadísticas del modelo. Sin cuotas ni recomendaciones.` }),
   ].filter(Boolean));

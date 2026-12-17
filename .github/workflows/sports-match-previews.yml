@@ -40,6 +40,11 @@ on:
       programado:
         description: "Solo el repartidor (/dispatch): true = hacer lo mismo que el cron"
         default: "false"
+      backtest_solo:
+        description: "backtest: todo, o half = solo mitades (se añaden sin tocar las demás etiquetas)"
+        type: choice
+        options: ["todo", "half"]
+        default: "todo"
       basket_liga:
         description: "basket_previews / basket_grade: EUR (Euroliga), NBA o ACB"
         type: choice
@@ -69,11 +74,12 @@ jobs:
           HL_MAX: ${{ inputs.hl_max }}
           HL_DIVS: ${{ inputs.hl_divs }}
           BASKET_LIGA: ${{ inputs.basket_liga || 'EUR' }}
+          BT_ONLY: ${{ inputs.backtest_solo == 'half' && 'half' || '' }}
         run: |
           [[ "$HL_DIVS" =~ ^[A-Z0-9,]*$ ]] || { echo "hl_divs inválido"; exit 1; }
           case "$JOB" in
             previews) path="run-match-previews?dry_run=$DRY_RUN&highlightly=$HL&hl_max=$HL_MAX&hl_divs=$HL_DIVS" ;;
-            backtest) path="run-match-preview-backtest?dry_run=$DRY_RUN" ;;
+            backtest) path="run-match-preview-backtest?dry_run=$DRY_RUN&only=$BT_ONLY" ;;
             grade)    path="run-match-preview-grade?dry_run=$DRY_RUN" ;;
             women_backtest) path="run-women-backtest?dry_run=$DRY_RUN" ;;   # solo agregados en el log
             women_previews) path="run-women-previews?dry_run=$DRY_RUN&highlightly=$HL" ;;

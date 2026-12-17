@@ -489,11 +489,12 @@ def _stream_with_summary(job_name: str, func, **kwargs) -> StreamingResponse:
 
 
 @app.post("/run-match-preview-backtest", dependencies=[Depends(verify_token)])
-async def run_match_preview_backtest_job(dry_run: bool = True) -> StreamingResponse:
+async def run_match_preview_backtest_job(dry_run: bool = True, only: str = "") -> StreamingResponse:
     """Ficha de partido (mp-v1): backtest de la última temporada completa → etiquetas por
-    mercado y liga en match_preview_metrics/mp-v1_backtest. dry_run=true por defecto."""
+    mercado y liga en match_preview_metrics/mp-v1_backtest. dry_run=true por defecto.
+    only=half: solo mitades, añadidas al doc sin tocar las etiquetas de los demás mercados."""
     from analyzers.match_preview_store import run_match_preview_backtest
-    return _stream_with_summary("match-preview-backtest", run_match_preview_backtest, dry_run=dry_run)
+    return _stream_with_summary("match-preview-backtest", run_match_preview_backtest, dry_run=dry_run, only=only)
 
 
 @app.post("/run-women-backtest", dependencies=[Depends(verify_token)])

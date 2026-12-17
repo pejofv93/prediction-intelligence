@@ -40,7 +40,10 @@ def tg_len(text: str) -> int:
 
 
 STATS = (("corners", "Córners"), ("cards", "Tarjetas"), ("fouls", "Faltas"),
-         ("shots", "Remates"), ("sot", "A puerta"), ("goals", "Goles"))
+         ("shots", "Remates"), ("sot", "A puerta"), ("goals", "Goles"),
+         # Mitades (17-dic): solo las traen las fichas de las 8 ligas.
+         ("ht_goals", "Goles 1ª parte"), ("h2_goals", "Goles 2ª parte"))
+HALF_WHEN = {"ht_goals": "en la 1ª parte", "h2_goals": "en la 2ª parte"}
 DIV_NAMES = {"SP1": "LaLiga", "SP2": "Segunda", "I1": "Serie A", "E0": "Premier", "F1": "Ligue 1",
              "P1": "Primeira", "D1": "Bundesliga", "N1": "Eredivisie",
              "WLF": "Liga F", "WSL": "WSL", "WFBL": "Frauen-Bundesliga", "WSA": "Serie A fem.", "WD1": "D1 Arkema"}
@@ -116,6 +119,7 @@ EDGE = "ventaja medida"
 PILL_MIN, PILL_MAX, PILL_MAX_N = 0.60, 0.90, 5
 PILL_NOUN = {"corners": "córners", "cards": "tarjetas", "fouls": "faltas", "shots": "remates",
              "sot": "remates a puerta", "goals": "goles",
+             "ht_goals": "goles en la 1ª parte", "h2_goals": "goles en la 2ª parte",
              "pts": "puntos", "reb": "rebotes", "ast": "asistencias", "fg3m": "triples"}
 # Jugadores (pp-v1): nombres de estadística en la píldora.
 PP_NOUN = {"shots": "remates", "sot": "remates a puerta", "off": "remates fuera",
@@ -160,8 +164,8 @@ def _edge(blk: dict) -> bool:
 
 
 def pill_line_ok(key: str, line: float) -> bool:
-    """Fuera las líneas de 0,5 salvo la de goles ("marca al menos 1 gol")."""
-    return line != 0.5 or key == "goals"
+    """Fuera las líneas de 0,5 salvo las de goles ("marca al menos 1 gol", "marca en la 1ª parte")."""
+    return line != 0.5 or key == "goals" or key in HALF_WHEN
 
 
 def match_pills(p: dict) -> list[dict]:
@@ -189,6 +193,8 @@ def match_pills(p: dict) -> list[dict]:
 def pill_html(x: dict) -> str:
     if x["key"] == "goals" and x["line"] == 0.5:
         body = f"{esc(x['team'])} <b>marca</b> al menos 1 gol"
+    elif x["key"] in HALF_WHEN and x["line"] == 0.5:
+        body = f"{esc(x['team'])} <b>marca</b> {HALF_WHEN[x['key']]}"
     else:
         body = f"{esc(x['team'])} más de <b>{_line(x['line'])}</b> {PILL_NOUN[x['key']]}"
     return f"⭐ {body} · <b>{_pct(x['p'])}</b>"
