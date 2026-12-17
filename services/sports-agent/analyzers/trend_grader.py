@@ -28,6 +28,7 @@ from datetime import date, datetime, timezone
 
 from google.cloud.firestore_v1.base_query import FieldFilter
 
+from analyzers.match_preview_docs_cache import STAMP, stamp_now
 from collectors.fdco_collector import FDCO_LEAGUES, _slugify, fetch_league_csv
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ logger = logging.getLogger(__name__)
 # (equipo desciende de categoría, liga deja de tener stats, etc.) — se
 # abandonan para no acumular pendientes para siempre.
 _GRADE_MAX_AGE_DAYS = 21
+
+_LOG = "trend_accuracy_log"
 
 
 def _parse_iso_date(raw) -> date | None:
@@ -263,6 +266,9 @@ def _write_grade(doc_id: str, sig: dict, result: str, source: str, extra: dict |
         "generated_at": sig.get("generated_at"),
         "result": result, "graded_at": now_iso, "grade_source": source,
         **(extra or {}),
+        # Sello de carga: la copia incremental de _read_accuracy_log lee solo lo escrito desde la
+        # pasada anterior (17-dic, cuota gratis de Firestore).
+        STAMP: stamp_now(),
     }
     try:
         col("trend_accuracy_log").document(doc_id).set(log_doc)
@@ -270,10 +276,36 @@ def _write_grade(doc_id: str, sig: dict, result: str, source: str, extra: dict |
         logger.error("trend_grader: error guardando trend_accuracy_log %s", doc_id, exc_info=True)
 
 
+# Campos de trend_accuracy_log que leen la calibración, las promociones y los resúmenes diario y semanal
+# (trend_calibration, trend_variants, trend_daily, trend_weekly). Si alguno empieza a usar otro campo,
+# añadirlo aquí: cambia la clave de la copia y la siguiente pasada recarga entera.
+LOG_FIELDS = ("signal_id", "pattern_type", "market", "rule_id", "shadow", "duplicate_of", "rate_or_ratio",
+              "fixture_total_score", "generated_at", "graded_at", "result")
+
+
+def _project_log(d: dict) -> dict:
+    """Fila de trend_accuracy_log reducida a LOG_FIELDS (los que falten siguen sin estar). Las fechas que
+    no sean texto pasan a texto con str(), como las lee quien las usa (str(r.get("generated_at"))…): así
+    la fila es la misma venga de la lectura completa o de la copia."""
+    return {k: (d[k] if d[k] is None or isinstance(d[k], (str, int, float, bool, list, dict)) else str(d[k]))
+            for k in LOG_FIELDS if k in d}
+
+
+def accuracy_log_source():
+    from analyzers import match_preview_docs_cache as dc
+    return dc.Source(_LOG, _LOG, [], _project_log, tag=",".join(LOG_FIELDS))
+
+
 def _read_accuracy_log() -> list[dict] | None:
-    from shared.firestore_client import col
+    """trend_accuracy_log entero, por la copia incremental de match_preview_docs_cache (17-dic, cuota
+    gratis de Firestore: antes ~6.000 documentos en cada pasada y creciendo; ahora la copia + solo las
+    graduaciones escritas desde la pasada anterior, que llevan loaded_at, + un recuento). Recarga completa
+    si el recuento no cuadra y cada 7-11 días (cubre arreglos a mano sin loaded_at). Orden por id de
+    documento, como la lectura de antes."""
+    from analyzers import match_preview_docs_cache as dc
     try:
-        return [d.to_dict() or {} for d in col("trend_accuracy_log").stream()]
+        docs, _ = dc.load(accuracy_log_source(), datetime.now(timezone.utc), save=True)
+        return [docs.pop(k) for k in sorted(docs)]
     except Exception:
         logger.error("trend_grader: error leyendo trend_accuracy_log (cada paso lo leerá por su cuenta)",
                      exc_info=True)
