@@ -131,7 +131,14 @@ def preview_content(fixture: dict, pred: dict, labels_source: Optional[str],
 # ── Jugadores (pp-v1): píldora de jugador por partido y sección web ───────────
 
 _PP_PILL_MIN, _PP_PILL_MAX = 0.60, 0.90
-_PP_MAX_PLAYERS = 5     # jugadores por equipo en la sección web
+_PP_MAX_PLAYERS = 5     # jugadores de campo por equipo en la sección web
+_PP_MAX_GK = 1          # + porteros (solo con paradas: mercados nuevos encendidos)
+# Estadísticas cuya línea 0,5 puede salir en píldora («marca»). Regla de siempre: fuera las líneas de
+# 0,5 salvo «marca». «Marca o asiste» (ga) y «Tarjeta» (cards) solo tienen la línea 0,5, así que con
+# esta regla NO dan píldora (salen en la tabla de jugadores de la web con su ⭐ si la tienen). Para que
+# den píldora basta con añadir "ga" y/o "cards" aquí (Telegram ya tiene el texto: «marca o asiste»,
+# «ve tarjeta»).
+_PP_PILL_ZERO_HALF_OK = ("goals",)
 
 
 def _pp_team_to_hl(games: list[dict], fx: list[dict]) -> dict:
@@ -179,19 +186,18 @@ def read_seasons(collection: str, base: tuple, seasons: list) -> list[dict]:
 
 def _pp_load(fx: list[dict], now: datetime, save: bool = False):
     """Carga hl_match_players, construye History y mapeo (div, equipo)→hl_id.
-    Devuelve (hist, names, hl_of, labels) o (None, None, None, None) si no hay datos o sin ⭐.
+    Devuelve (hist, names, hl_of, labels) o (None, None, None, None) si no hay backtest o no hay datos.
+    17-dic (criterio nuevo del usuario: la ⭐ es solo una marca): ya no hace falta ningún mercado con ⭐;
+    basta con que exista el backtest (sus etiquetas marcan la ⭐ de cada mercado).
     Lectura por la copia incremental de match_preview_docs_cache (17-dic, cuota gratis de Firestore;
     la misma que usan copas y Europa): la copia + solo los box scores cargados desde la anterior, en vez
     de los ~1.400-3.600 documentos de las ligas con partido. save: guardar la copia nueva (no en dry-run)."""
     from analyzers import player_preview as pp
-    from analyzers.match_preview import LABEL_EDGE
 
     labels_doc = _get_doc(METRICS, pp.METRICS_DOC)
     if not labels_doc:
         return None, None, None, None
     pp_labels = {mk: lab for mk, lab in (labels_doc.get("labels") or {}).items()}
-    if not any(v == LABEL_EDGE for v in pp_labels.values()):
-        return None, None, None, None
 
     from analyzers import match_preview_players_ref as pr
     fixture_divs = {f["div"] for f in fx if f.get("div")}
@@ -219,9 +225,15 @@ def _pp_load(fx: list[dict], now: datetime, save: bool = False):
 
 def _pp_pill(hist, names: dict, hl_of: dict, pp_labels: dict,
              fixture: dict, season: str) -> Optional[dict]:
-    """Mejor píldora de jugador para un partido (como mucho 1). None si no hay con ⭐ y ≥60 %."""
+    """Mejor píldora de jugador para un partido (como mucho 1). None si no hay ninguna.
+    Reglas: jugador sin muestra insuficiente, mercado sin «muestra insuficiente» en el backtest y, en
+    cada mercado, la línea MÁS ALTA con P entre 60 y 90 % (sin las de 0,5 salvo _PP_PILL_ZERO_HALF_OK);
+    de todas, la de más P. Jugadores de campo (candidates) y porteros (gk_candidates: paradas).
+    17-dic (criterio nuevo del usuario, mismo patrón que np-v1 en 2661782): entran todos los mercados,
+    no solo los de ⭐. La píldora lleva "edge" (¿mercado con ⭐?) y, si la mejor no lo está pero hay
+    alguna con ⭐, la mejor con ⭐ en "edge_best"."""
     from analyzers import player_preview as pp
-    from analyzers.match_preview import LABEL_EDGE
+    from analyzers.match_preview import LABEL_EDGE, LABEL_LOW_SAMPLE
 
     div = fixture["div"]
     hid = hl_of.get((div, fixture["home_team"]))
@@ -229,37 +241,43 @@ def _pp_pill(hist, names: dict, hl_of: dict, pp_labels: dict,
     if hid is None or aid is None:
         return None
 
-    best = None
+    markets = [(s, lines, pp_labels.get(mk) == LABEL_EDGE) for mk, (s, lines) in pp.MARKETS.items()
+               if pp_labels.get(mk) != LABEL_LOW_SAMPLE]
+    best = best_edge = None
     for tid, opp_id, team_name, side in (
         (hid, aid, fixture["home_team"], "home"),
         (aid, hid, fixture["away_team"], "away"),
     ):
-        for pid in hist.candidates(tid):
+        for pid in list(hist.candidates(tid)) + list(hist.gk_candidates(tid)):
             pred = hist.predict(div, season, side, tid, opp_id, pid)
             if pred is None or pred.get("low_sample"):
                 continue
-            for mk, (s, lines) in pp.MARKETS.items():
-                if pp_labels.get(mk) != LABEL_EDGE:
-                    continue
+            for s, lines, edge in markets:
                 sp = pred["stats"].get(s)
                 if sp is None:
                     continue
-                probs = {ln: pp.poisson_over(sp["lam"], ln) for ln in lines}
-                ok = [(ln, pr) for ln, pr in probs.items()
-                      if _PP_PILL_MIN <= pr <= _PP_PILL_MAX and (ln != 0.5 or s == "goals")]
+                ok = [(ln, pr) for ln in lines if ln != 0.5 or s in _PP_PILL_ZERO_HALF_OK
+                      for pr in (pp.poisson_over(sp["lam"], ln),) if _PP_PILL_MIN <= pr <= _PP_PILL_MAX]
                 if not ok:
                     continue
                 ln, pr = max(ok)
+                cand = {"player": names.get(pid, "?"), "team": team_name,
+                        "stat": s, "line": ln, "p": round(pr, 3), "edge": edge}
                 if best is None or pr > best["p"]:
-                    best = {"player": names.get(pid, "?"), "team": team_name,
-                            "stat": s, "line": ln, "p": round(pr, 3)}
+                    best = cand
+                if edge and (best_edge is None or pr > best_edge["p"]):
+                    best_edge = cand
+    if best is not None and not best["edge"] and best_edge is not None:
+        best = {**best, "edge_best": best_edge}
     return best
 
 
 def _pp_players_data(hist, names: dict, hl_of: dict, pp_labels: dict,
                      fixture: dict, season: str) -> Optional[dict]:
-    """Hasta _PP_MAX_PLAYERS jugadores por equipo con sus stats para la sección web: los de más remates
-    esperados (como en Europa y copas; hasta el 9-dic eran los primeros por id de jugador).
+    """Hasta _PP_MAX_PLAYERS jugadores de campo por equipo con sus stats para la sección web: los de más
+    remates esperados (como en Europa y copas; hasta el 9-dic eran los primeros por id de jugador), y
+    detrás hasta _PP_MAX_GK porteros (los de más paradas esperadas; solo con los mercados nuevos
+    encendidos: sin paradas en el historial gk_candidates está vacío).
     Incluye jugadores con muestra insuficiente (low_sample=True); el frontend los muestra sin ⭐."""
     from analyzers import player_preview as pp
     from analyzers.match_preview import LABEL_EDGE
@@ -270,10 +288,11 @@ def _pp_players_data(hist, names: dict, hl_of: dict, pp_labels: dict,
     if hid is None or aid is None:
         return None
 
-    result: dict = {}
-    for tid, opp_id, side in ((hid, aid, "home"), (aid, hid, "away")):
-        players = []
-        for pid in hist.candidates(tid):
+    edge_of = {mk: pp_labels.get(mk) == LABEL_EDGE for mk in pp.MARKETS}
+
+    def rows(pids, side, tid, opp_id, key_stat):
+        out = []
+        for pid in pids:
             pred = hist.predict(div, season, side, tid, opp_id, pid)
             if pred is None:
                 continue
@@ -287,17 +306,18 @@ def _pp_players_data(hist, names: dict, hl_of: dict, pp_labels: dict,
                 ml = pp.main_line(probs)
                 if ml is None:
                     continue
-                stats[mk] = {"lam": round(lam, 2), "line": ml,
-                              "p": round(probs[ml], 3),
-                              "edge": pp_labels.get(mk) == LABEL_EDGE}
+                stats[mk] = {"lam": round(lam, 2), "line": ml, "p": round(probs[ml], 3), "edge": edge_of[mk]}
             if stats:
-                shots = (pred["stats"].get("shots") or {}).get("lam", 0.0)
-                players.append((-shots, names.get(pid, "?"),
-                                {"name": names.get(pid, "?"),
-                                 "last_date": pred.get("last_date"),
-                                 "low_sample": bool(pred.get("low_sample")),
-                                 "stats": stats}))
-        result[side] = [x[2] for x in sorted(players, key=lambda x: (x[0], x[1]))[:_PP_MAX_PLAYERS]]
+                key = (pred["stats"].get(key_stat) or {}).get("lam", 0.0)
+                name = names.get(pid, "?")
+                out.append((-key, name, {"name": name, "last_date": pred.get("last_date"),
+                                         "low_sample": bool(pred.get("low_sample")), "stats": stats}))
+        return [x[2] for x in sorted(out, key=lambda x: (x[0], x[1]))]
+
+    result: dict = {}
+    for tid, opp_id, side in ((hid, aid, "home"), (aid, hid, "away")):
+        result[side] = (rows(hist.candidates(tid), side, tid, opp_id, "shots")[:_PP_MAX_PLAYERS]
+                        + rows(hist.gk_candidates(tid), side, tid, opp_id, "saves")[:_PP_MAX_GK])
 
     return result if (result.get("home") or result.get("away")) else None
 
