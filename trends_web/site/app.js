@@ -191,9 +191,14 @@ const STAT_NAMES = { corners: "Córners", cards: "Tarjetas", fouls: "Faltas", sh
                      ht_goals: "Goles 1ª parte", h2_goals: "Goles 2ª parte" };
 const HALF_STATS = ["ht_goals", "h2_goals"];
 const ZERO_HALF_OK = (stat) => stat === "goals" || HALF_STATS.includes(stat);   // "marca" en la línea 0,5
-// Jugadores (pp-v1): mercados en orden de columna de la tabla.
-const PP_MARKETS = ["shots_player", "sot_player", "off_player", "goals_player", "assists_player"];
-const PP_MK_SHORT = { shots_player: "Rem", sot_player: "Puerta", off_player: "Fuera", goals_player: "Goles", assists_player: "Asist" };
+// Jugadores (pp-v1): mercados en orden de columna de la tabla. Mercados nuevos (17-dic): marca o asiste,
+// tarjeta, faltas cometidas / recibidas y paradas (solo el portero, última fila). Solo salen las
+// columnas que algún jugador trae, así que con los nuevos apagados la tabla no cambia.
+const PP_MARKETS = ["shots_player", "sot_player", "off_player", "goals_player", "assists_player",
+                    "ga_player", "cards_player", "fouls_c_player", "fouls_d_player", "saves_player"];
+const PP_MK_SHORT = { shots_player: "Rem", sot_player: "Puerta", off_player: "Fuera", goals_player: "Goles", assists_player: "Asist",
+                      ga_player: "G+A", cards_player: "Tarjeta", fouls_c_player: "Faltas", fouls_d_player: "Faltas rec.",
+                      saves_player: "Paradas" };
 // Jugadores de la NBA y de la Euroliga (np-v1, np_players): puntos, rebotes, asistencias y triples.
 const NP_MARKETS = ["pts_player", "reb_player", "ast_player", "fg3m_player"];
 const NP_MK_SHORT = { pts_player: "Pts", reb_player: "Reb", ast_player: "Asist", fg3m_player: "Triples" };

@@ -51,3 +51,20 @@ test("NBA sin np_players: sin sección; el fútbol sigue leyendo pp_players", ()
   const t = texts(api.playerSection(foot)).join("|");
   assert.ok(t.includes("Rem") && t.includes("Fut") && !t.includes("Fut ·"));
 });
+
+test("Fútbol, mercados nuevos pp-v1: columnas G+A/Tarjeta/Faltas/Faltas rec./Paradas, ⭐ solo en las validadas", () => {
+  const s = (line, p, edge) => ({ lam: 1.2, line, p, edge });
+  const field = { name: "Delantera", last_date: "2026-12-01", low_sample: false, stats: {
+    shots_player: s(1.5, 0.55, true), ga_player: s(0.5, 0.41, true), cards_player: s(0.5, 0.18, false),
+    fouls_c_player: s(0.5, 0.62, true), fouls_d_player: s(1.5, 0.47, true) } };
+  const gk = { name: "Portera", last_date: "2026-12-01", low_sample: false, stats: { saves_player: s(2.5, 0.52, true) } };
+  const foot = { group: "men", home: "A", away: "B", pp_players: { home: [field, gk], away: [] } };
+  const sec = api.playerSection(foot);
+  const t = texts(sec).join("|");
+  for (const x of ["G+A", "Tarjeta", "Faltas", "Faltas rec.", "Paradas", "+2,5 · 52 %", "+0,5 · 18 %"]) {
+    assert.ok(t.includes(x), `falta ${x} en ${t}`);
+  }
+  // Tarjeta sin ⭐: su cabecera no lleva estrella
+  const th = (label) => JSON.stringify(sec).split('"tag":"th"').find((x) => x.includes(`"${label}"`));
+  assert.ok(!th("Tarjeta").includes("⭐") && th("Paradas").includes("⭐") && th("G+A").includes("⭐"));
+});
