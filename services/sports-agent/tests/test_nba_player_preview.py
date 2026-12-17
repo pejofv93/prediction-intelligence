@@ -141,7 +141,30 @@ def test_pildora_solo_en_la_linea_de_la_media_del_jugador():
                             *(("0", "1") if pill["team"] == "Cero" else ("1", "0")), pill["player"])
         assert pill["line"] == math.floor(pred["stats"][pill["stat"]]["ref_player"]) + 0.5 > 0.5
         assert npp.PILL_MIN <= pill["p"] <= npp.PILL_MAX
-    assert npp.ficha_players(hist, npp.FixedPhi({}), {}, "N2024", "0", "1", "Cero", "Uno")[1] is None
+        assert pill["edge"] is True and "edge_best" not in pill
+
+
+def test_pildora_de_cualquier_mercado_con_marca_de_estrella():
+    """17-dic: sin ⭐ en ningún mercado también hay píldora (edge False); con ⭐ solo en uno, si la mejor
+    no es de ese mercado, la mejor con ⭐ va en edge_best."""
+    games = _season(rounds=12)
+    hist = npp.history_from(games)
+    args = (hist, npp.FixedPhi({}))
+    rest = ("N2024", "0", "1", "Cero", "Uno")
+    todas = npp.ficha_players(*args, {mk: npp.LABEL_EDGE_NAME for mk in npp.MARKETS}, *rest)[1]
+    ninguna = npp.ficha_players(*args, {}, *rest)[1]
+    if todas is None:
+        assert ninguna is None
+        return
+    assert ninguna == {**todas, "edge": False}
+    mk_best = next(mk for mk, st in npp.MARKETS.items() if st == todas["stat"])
+    otros = {mk: npp.LABEL_EDGE_NAME for mk in npp.MARKETS if mk != mk_best}
+    una = npp.ficha_players(*args, otros, *rest)[1]
+    assert una["edge"] is False and {k: v for k, v in una.items() if k not in ("edge", "edge_best")} == \
+        {k: v for k, v in todas.items() if k != "edge"}
+    if "edge_best" in una:
+        assert una["edge_best"]["edge"] is True and una["edge_best"]["stat"] != todas["stat"]
+        assert una["edge_best"]["p"] <= una["p"]
 
 
 # ── Euroliga ──

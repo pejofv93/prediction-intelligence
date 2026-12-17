@@ -484,13 +484,16 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
     esperados); cada jugador {name, last_date, exp_min, low_sample, doubt, stats: {mercado: {mu, line,
     p, edge}}}: línea principal = la de P(más) más cercana al 50 % de las del backtest. Los «fuera» del
     listado de lesionados no salen. None si ningún equipo tiene jugadores.
-    Píldora: como mucho 1 por partido, solo de mercados con ⭐, jugador sin muestra insuficiente ni
-    duda, y solo en la línea de la media del propio jugador (L0, la «línea del mercado»; nunca 0,5)
-    con P entre PILL_MIN y PILL_MAX; de todas, la de más P. (10-dic: con «la línea más alta entre 60 y
-    90 %», como en fútbol, salían solo líneas triviales — más de 0,5 asistencias al 88 %.)"""
+    Píldora: como mucho 1 por partido, jugador sin muestra insuficiente ni duda, y solo en la línea de
+    la media del propio jugador (L0, la «línea del mercado»; nunca 0,5) con P entre PILL_MIN y
+    PILL_MAX; de todas, la de más P. (10-dic: con «la línea más alta entre 60 y 90 %», como en fútbol,
+    salían solo líneas triviales — más de 0,5 asistencias al 88 %.)
+    17-dic (criterio nuevo del usuario: la ⭐ es solo una marca): entran todos los mercados, no solo
+    los de ⭐. La píldora lleva "edge" (¿mercado con ⭐?) y, si la mejor no lo está pero hay alguna
+    con ⭐, la mejor con ⭐ en "edge_best" (Telegram la usa mientras siga con el criterio «solo ⭐»)."""
     injuries = injuries or {}
     out: dict = {"home": [], "away": []}
-    best = None
+    best = best_edge = None
     for side, tid, oid, team in (("home", home_tid, away_tid, home_name), ("away", away_tid, home_tid, away_name)):
         rows = []
         for pid in hist.candidates(tid):
@@ -510,11 +513,14 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
                 stats[mk] = {"mu": round(blk["mu"], 1), "line": ml, "p": round(probs[ml], 3), "edge": edge}
                 ln = blk["l0"]
                 p = probs.get(ln)
-                if (edge and p is not None and ln > 0.5 and PILL_MIN <= p <= PILL_MAX
+                if (p is not None and ln > 0.5 and PILL_MIN <= p <= PILL_MAX
                         and not pred["low_sample"] and status != "duda"):
+                    cand = {"player": hist.names.get(pid, "?"), "team": team, "stat": MARKETS[mk],
+                            "line": ln, "p": round(p, 3), "edge": edge}
                     if best is None or p > best["p"]:
-                        best = {"player": hist.names.get(pid, "?"), "team": team, "stat": MARKETS[mk],
-                                "line": ln, "p": round(p, 3)}
+                        best = cand
+                    if edge and (best_edge is None or p > best_edge["p"]):
+                        best_edge = cand
             if stats:
                 name = hist.names.get(pid, "?")
                 rows.append((-pred["exp_min"], name, {"name": name, "last_date": pred["last_date"],
@@ -522,6 +528,8 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
                                                       "low_sample": bool(pred["low_sample"]),
                                                       "doubt": status == "duda", "stats": stats}))
         out[side] = [r[2] for r in sorted(rows, key=lambda r: (r[0], r[1]))[:max_players]]
+    if best is not None and not best["edge"] and best_edge is not None:
+        best = {**best, "edge_best": best_edge}
     return (out if (out["home"] or out["away"]) else None), best
 
 
