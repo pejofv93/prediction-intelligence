@@ -1,0 +1,61 @@
+# PRUEBA: ¿estadísticas por jugador de la ACB en Highlightly BALONCESTO?
+# (scripts/ops/hlb_acb_players_probe.py)
+# COMO MÁXIMO 2 peticiones (tope en el código), contadas en el contador de cuota
+# «highlightly_basketball» igual que el cargador. Firestore: solo api_quotas (≤ 4 lecturas y
+# ≤ 2 escrituras del contador). No escribe nada más. Log público: códigos HTTP, recuentos y
+# nombres de campos; ni jugadores, ni equipos, ni ids, ni cifras. Manual, sin cron.
+name: hlb-acb-players-probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      match_id:
+        description: "id Highlightly de un partido ACB terminado (vacío = se busca con 1 petición)"
+        default: ""
+      season:
+        description: "temporada para buscar el partido (vacío = la anterior a la actual)"
+        default: ""
+      ruta:
+        description: "ruta a probar primero: box-score o matches (detalle /matches/{id})"
+        default: "box-score"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hlb-load
+  cancel-in-progress: false
+
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Prueba jugadores ACB (≤ 2 peticiones)
+        env:
+          HIGHLIGHTLY_API_KEY: ${{ secrets.HIGHLIGHTLY_API_KEY }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          MATCH_ID: ${{ inputs.match_id }}
+          SEASON: ${{ inputs.season }}
+          RUTA: ${{ inputs.ruta }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "${MATCH_ID:-}" =~ ^[0-9]*$ ]] || { echo "match_id inválido"; exit 1; }
+          [[ "${SEASON:-}" =~ ^[0-9]*$ ]] || { echo "season inválida"; exit 1; }
+          [[ "${RUTA:-}" =~ ^(box-score|matches)$ ]] || { echo "ruta inválida"; exit 1; }
+          python scripts/ops/hlb_acb_players_probe.py
