@@ -236,11 +236,15 @@ def load(src: Source, now: datetime, save: bool = False, io=None) -> tuple[dict,
 
 # ── Reducciones ───────────────────────────────────────────────────────────────
 
+_OPTIONAL = ("assists", "yellows", "reds", "fouls_committed", "fouls_drawn", "saves")
+
+
 def project_box(d: dict) -> list:
     """Doc de hl_match_players / hl_uefa_match_players → lo que usan games_from_docs y
     lineups_from_docs: [match_id, div, season, date, fields_version, equipos], equipo = [side, team_id,
     team, filas], fila = [player_id, name, position, is_substitute, minutes, shots_total,
-    shots_on_target, goals, assists o None si el doc no la trae]. Fuera los que no jugaron."""
+    shots_on_target, goals, y después assists, yellows, reds, fouls_committed, fouls_drawn, saves, cada uno
+    None si el doc no lo trae (row_stats distingue «no hay dato» de 0)]. Fuera los que no jugaron."""
     teams = []
     for t in d.get("teams") or []:
         rows = []
@@ -249,7 +253,8 @@ def project_box(d: dict) -> list:
                 continue
             rows.append([p["player_id"], p.get("name"), p.get("position"), bool(p.get("is_substitute")),
                          int(p["minutes"]), int(p.get("shots_total") or 0), int(p.get("shots_on_target") or 0),
-                         int(p.get("goals") or 0), int(p.get("assists") or 0) if "assists" in p else None])
+                         int(p.get("goals") or 0)]
+                        + [int(p.get(f) or 0) if f in p else None for f in _OPTIONAL])
         teams.append([t.get("side"), t.get("team_id"), t.get("team"), rows])
     return [d.get("match_id"), d.get("div"), d.get("season"), d.get("date"), d.get("fields_version"), teams]
 
@@ -260,11 +265,11 @@ def unproject_box(c: list) -> dict:
     out_teams = []
     for side, tid, tname, rows in teams:
         players = []
-        for pid, name, pos, sub, mins, shots, sot, goals, ast in rows:
+        for row in rows:
+            pid, name, pos, sub, mins, shots, sot, goals = row[:8]
             p = {"player_id": pid, "name": name, "position": pos, "is_substitute": sub, "minutes": mins,
                  "shots_total": shots, "shots_on_target": sot, "goals": goals}
-            if ast is not None:
-                p["assists"] = ast
+            p.update({f: v for f, v in zip(_OPTIONAL, row[8:]) if v is not None})
             players.append(p)
         out_teams.append({"side": side, "team_id": tid, "team": tname, "players": players})
     return {"match_id": mid, "div": div, "season": season, "date": day, "fields_version": fv, "teams": out_teams}

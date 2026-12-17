@@ -171,9 +171,9 @@ def _box(mid, fv=2, assists=True):
     def pl(pid, mins, sub=False, **st):
         p = {"player_id": pid, "name": f"J{pid}", "position": "Forward", "is_substitute": sub, "minutes": mins,
              "shots_total": st.get("s", 2), "shots_on_target": st.get("o", 1), "goals": st.get("g", 0),
-             "fouls_committed": 3, "rating": 7.1, "xg": 0.3}
+             "rating": 7.1, "xg": 0.3}
         if assists:
-            p["assists"] = st.get("a", 1)
+            p.update(assists=st.get("a", 1), yellows=1, reds=0, fouls_committed=3, fouls_drawn=None, saves=0)
         return p
     return {"match_id": mid, "div": "SP1", "season": "2627", "date": "2026-12-01", "fields_version": fv,
             "home_team": "A", "away_team": "B", "source": "highlightly",
@@ -188,6 +188,7 @@ def test_box_reducido_da_lo_mismo_al_modelo(fv, assists):
     d = _box(7, fv, assists)
     back = dc.unproject_box(dc.project_box(d))
     assert pp.games_from_docs([back]) == pp.games_from_docs([d])
+    assert pp.games_from_docs([back], stats=pp.ALL_STATS) == pp.games_from_docs([d], stats=pp.ALL_STATS)
     assert pp.lineups_from_docs([back]) == pp.lineups_from_docs([d])
 
 
