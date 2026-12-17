@@ -368,3 +368,111 @@ def test_nba_pildora_de_jugador():
     eur = ts.match_block({**_basket(), "np_pill": pill}, [])    # la Euroliga también
     assert "⭐ Ana &lt;Uno&gt; (Noche Uno) más de <b>23,5</b> puntos" in eur and eur.count("⭐") == 1
     assert "Ana" not in ts.match_block({**p, "np_pill": None}, [])
+
+
+# ── Criterio nuevo del 17-dic (ALL_MARKETS_LIVE): todos los mercados, ⭐ solo como marca ──────────
+
+def test_interruptor_apagado_por_defecto():
+    assert ts.ALL_MARKETS_LIVE is False
+
+
+def test_modo_actual_sin_estrella_no_hay_pildora():
+    p = _preview()                                     # córners local 60 %, sin ventaja medida
+    assert ts.match_pills(p) == [] and ts.match_pills(p, all_markets=False) == []
+    assert "⭐" not in ts.match_block(p)
+
+
+def test_modo_nuevo_sale_sin_estrella_y_la_estrella_marca_lo_validado():
+    p = _preview()
+    p["stats"]["goals"] = {"available": True, "exp_home": 1.6, "exp_away": 0.9, "exp_total": 2.5, "lines": {
+        "home": _block([(0.5, 0.80), (1.5, 0.52)]), "away": _block([(0.5, 0.66)]), "total": _block([(2.5, 0.46)])}}
+    _edge(p, "goals", "home")
+    pills = ts.match_pills(p, all_markets=True)
+    assert [(x["key"], x["p"], x["star"]) for x in pills] == [
+        ("goals", 0.80, True), ("goals", 0.66, False), ("corners", 0.60, False)]
+    txt = ts.match_block(p, all_markets=True)
+    assert "⭐ Athletic <b>marca</b> al menos 1 gol · <b>80 %</b>" in txt
+    assert "\nEspanyol <b>marca</b> al menos 1 gol · <b>66 %</b>" in txt          # sin ⭐
+    assert "\nAthletic más de <b>5,5</b> córners · <b>60 %</b>" in txt
+    # las demás reglas siguen: muestra insuficiente sin píldoras
+    assert ts.match_pills({**p, "low_sample": True}, all_markets=True) == []
+
+
+def test_modo_nuevo_mitades_totales_sin_estrella_salen_por_equipo():
+    p = _preview()
+    p["stats"] = {"ht_goals": {"available": True, "exp_home": 0.7, "exp_away": 0.5, "exp_total": 1.2, "lines": {
+        "home": _block([(0.5, 0.62)]), "away": _block([(0.5, 0.4)]), "total": _block([(0.5, 0.75)])}}}
+    assert ts.match_pills(p) == []
+    txt = ts.match_block(p, all_markets=True)
+    assert "\nAthletic <b>marca</b> en la 1ª parte · <b>62 %</b>" in txt
+    assert "⭐" not in txt
+
+
+def test_modo_nuevo_cabecera_y_partidos_sin_estrella_arriba():
+    a = _preview(home="Chelsea", away="Leeds", div="E0", ko="2026-11-21T12:30:00+00:00")
+    b = _preview(home="Ath Bilbao", away="Espanol", ko="2026-11-21T20:00:00+00:00")
+    _edge(b, "corners", "home")
+    viejo = ts.build_messages([a, b], date(2026, 11, 21), all_markets=False)[0]
+    nuevo = ts.build_messages([a, b], date(2026, 11, 21), all_markets=True)[0]
+    assert "2 partidos · 1 con ⭐\n" + ts.STAR_LEGEND in viejo and "<b>Chelsea – Leeds</b>" not in viejo
+    assert "2 partidos · 2 con tendencias · 1 con ⭐\n" + ts.STAR_LEGEND_ALL in nuevo
+    assert "<b>Chelsea – Leeds</b>" in nuevo and "Sin tendencias destacadas" not in nuevo
+    assert "\nChelsea más de <b>5,5</b> córners" in nuevo
+    assert "⭐ Athletic más de <b>5,5</b> córners" in nuevo
+
+
+def test_interruptor_encendido_cambia_el_valor_por_defecto(monkeypatch):
+    p = _preview()
+    monkeypatch.setattr(ts, "ALL_MARKETS_LIVE", True)
+    assert len(ts.match_pills(p)) == 1
+    assert "con tendencias" in ts.build_messages([p], date(2026, 11, 20))[0]
+
+
+_PILL_OLD = {"player": "Ana Uno", "team": "Barcelona", "stat": "shots", "line": 1.5, "p": 0.72}
+_PILL_REF = {"player": "Bea Dos", "team": "Barcelona", "stat": "sot", "line": 0.5, "p": 0.81, "edge": False,
+             "edge_best": {**_PILL_OLD, "edge": True}}
+
+
+def test_pildora_jugador_formatos_y_modos():
+    # formato antiguo (sin «edge»): siempre con ⭐, en los dos modos
+    for every in (False, True):
+        assert ts.pick_player_pill(_PILL_OLD, every) is _PILL_OLD
+    # formato nuevo sin validar: el criterio actual enseña la mejor validada; el nuevo, la mejor sin ⭐
+    assert ts.pick_player_pill(_PILL_REF, False)["player"] == "Ana Uno"
+    assert ts.pick_player_pill(_PILL_REF, True)["player"] == "Bea Dos"
+    assert ts.pick_player_pill({**_PILL_REF, "edge_best": None}, False) is None
+    p = {**_preview(), "player_pill": _PILL_REF}
+    assert "⭐ Ana Uno (Barcelona) más de <b>1,5</b> remates · <b>72 %</b>" in ts.match_block(p, [], False)
+    nuevo = ts.match_block(p, [], True)
+    assert "\nBea Dos (Barcelona) más de <b>0,5</b> remates a puerta · <b>81 %</b>" in nuevo and "⭐" not in nuevo
+
+
+def test_pildora_jugador_en_europa_solo_con_el_criterio_nuevo():
+    uefa = {**_preview(div="CL"), "group": "uefa", "player_pill": {**_PILL_OLD, "edge": False}}
+    assert "Ana Uno" not in ts.match_block(uefa, [], False)
+    assert "\nAna Uno (Barcelona)" in ts.match_block(uefa, [], True)
+
+
+def test_np_pill_sin_validar_solo_con_el_criterio_nuevo():
+    pill = {"player": "Cata Tres", "team": "Zorrovia", "stat": "reb", "line": 6.5, "p": 0.7, "edge": False}
+    b = {**_basket(), "np_pill": pill}
+    assert "Cata Tres" not in ts.match_block(b, [], False)
+    assert "\nCata Tres (Zorrovia) más de <b>6,5</b> rebotes · <b>70 %</b>" in ts.match_block(b, [], True)
+
+
+def test_vista_previa_dos_criterios_sin_enviar():
+    a = _preview(home="Chelsea", away="Leeds", div="E0", ko="2026-11-21T12:30:00+00:00")
+    b = _preview(home="Ath Bilbao", away="Espanol", ko="2026-11-21T20:00:00+00:00")
+    _edge(b, "corners", "home")
+    out = ts.preview_day([a, b], date(2026, 11, 21))
+    assert out["day"] == "2026-11-21" and out["matches"] == 2 and out["live"] is False
+    assert (out["actual"]["with_pills"], out["actual"]["star_pills"]) == (1, 1)
+    assert (out["nuevo"]["with_pills"], out["nuevo"]["pills"], out["nuevo"]["star_pills"]) == (2, 2, 1)
+    for k in ("actual", "nuevo"):
+        assert out[k]["messages"] == len(out[k]["texts"]) == len(out[k]["lengths"]) == 1
+        assert out[k]["lengths"][0] == ts.tg_len(out[k]["texts"][0]) <= ts.TG_LIMIT
+
+
+def test_dia_de_madrid_elegido():
+    d, lo, hi = ts.window_for_day(date(2026, 7, 1))
+    assert lo == datetime(2026, 6, 30, 22, tzinfo=UTC) and hi == datetime(2026, 7, 1, 22, tzinfo=UTC)

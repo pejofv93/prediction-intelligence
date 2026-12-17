@@ -397,21 +397,41 @@ async def dispatch(request: Request) -> JSONResponse:
 
 
 @app.post("/send-trends-summary", dependencies=[Depends(verify_token)])
-async def send_trends_summary(force: bool = False) -> JSONResponse:
+async def send_trends_summary(force: bool = False, preview: bool = False, day: str = "") -> JSONResponse:
     """
     Resumen diario de fichas de Tendencias (trends_summary.py) en el hilo de Tendencias.
     Una vez por día de Madrid (trends_summary_sent/{día}, create()); force=true lo repite.
     La respuesta lleva solo recuentos.
+
+    preview=true (vista previa, 17-dic): NO envía nada ni marca el día como enviado (0 escrituras);
+    devuelve el resumen con el criterio actual y con el nuevo (ALL_MARKETS_LIVE): número de mensajes,
+    largos, píldoras, documentos leídos por colección y el TEXTO de cada mensaje (lleva nombres de
+    jugadores: quien lo llame no debe sacarlo a un log público). day=AAAA-MM-DD elige el día de Madrid
+    (solo con preview; por defecto, hoy).
     """
     import asyncio
+    from datetime import date as _date
     from shared.firestore_client import col
     from alert_manager import send_message
     import trends_summary as ts
 
     now = datetime.now(timezone.utc)
-    day, lo, hi = ts.day_window(now)
+    if day and not preview:
+        return JSONResponse({"error": "day solo vale con preview=true"}, status_code=400)
+    if day:
+        try:
+            day, lo, hi = ts.window_for_day(_date.fromisoformat(day))
+        except ValueError:
+            return JSONResponse({"error": "day inválido (AAAA-MM-DD)"}, status_code=400)
+    else:
+        day, lo, hi = ts.day_window(now)
     avisos: list[str] = []
-    previews = await asyncio.get_event_loop().run_in_executor(None, lambda: ts.read_day_previews(lo, hi, avisos))
+    reads: dict = {}
+    previews = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: ts.read_day_previews(lo, hi, avisos, reads))
+    if preview:
+        return JSONResponse({**ts.preview_day(previews, day, avisos),
+                             "reads": reads, "reads_total": sum(reads.values()), "avisos": avisos})
     msgs = ts.build_messages(previews, day, avisos)
     out = {"day": day.isoformat(), "matches": len(previews), "messages": len(msgs), "sent": 0}
     if not msgs:

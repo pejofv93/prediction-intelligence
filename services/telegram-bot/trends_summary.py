@@ -16,6 +16,12 @@ píldoras SOLO de mercados con ventaja medida (⭐ = el modelo acierta más que 
 medido). 21-nov-2026: sin el plegable del esperado (está en la web), las 3 mejores ⭐ por partido
 y los partidos sin ninguna juntos en «Sin tendencias destacadas»; el largo se mide como Telegram
 (sin etiquetas, UTF-16). Solo estadísticas del modelo: sin cuotas ni nada de apuestas.
+
+Criterio nuevo (17-dic-2026, decisión del usuario; la web ya lo usa): fuera la regla «sin ⭐ no
+sale». Con ALL_MARKETS_LIVE las píldoras salen de TODOS los mercados por equipo (y de jugadores);
+la ⭐ queda solo como marca de «validado en backtest» al lado de la que la tenga. En Telegram está
+APAGADO hasta que el usuario vea una vista previa (preview_day, POST /send-trends-summary?preview=true,
+que no envía nada) y dé el OK.
 """
 import html
 import logging
@@ -30,7 +36,13 @@ logger = logging.getLogger(__name__)
 WEB_URL = "https://tendencias-pi.pages.dev"
 MAX_LEN = 3800                          # Telegram admite 4096
 TG_LIMIT = 4096                         # el enlace final puede usar el margen (no se parte solo por él)
-TG_PILLS_MAX = 3                        # en Telegram, las 3 mejores ⭐ por partido (la web enseña hasta 5)
+TG_PILLS_MAX = 3                        # en Telegram, las 3 mejores píldoras por partido (la web enseña hasta 5)
+# Criterio nuevo del 17-dic (ver arriba). APAGADO: Telegram sigue con «solo ⭐» hasta el OK del usuario.
+ALL_MARKETS_LIVE = False
+
+
+def _all(all_markets: Optional[bool]) -> bool:
+    return ALL_MARKETS_LIVE if all_markets is None else bool(all_markets)
 
 
 def tg_len(text: str) -> int:
@@ -57,6 +69,7 @@ BASKET_NAMES = {"EUR": "Euroliga", "NBA": "NBA"}
 NBA_NIGHT_H = 12
 SEP = "━━━━━━━━━━━━━━"
 STAR_LEGEND = "⭐ = el modelo acierta más que la media de la liga"
+STAR_LEGEND_ALL = "⭐ = validado en backtest: el modelo acierta más que la media de la liga (lo demás, sin validar)"
 WEEKDAYS = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
 MONTHS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
 
@@ -80,7 +93,11 @@ def madrid(utc_dt: datetime) -> datetime:
 
 def day_window(now: datetime) -> tuple[date, datetime, datetime]:
     """(día de Madrid de `now`, inicio y fin de ese día en UTC)."""
-    d = madrid(now).date()
+    return window_for_day(madrid(now).date())
+
+
+def window_for_day(d: date) -> tuple[date, datetime, datetime]:
+    """(d, inicio y fin del día de Madrid `d` en UTC)."""
     lo = datetime.combine(d, datetime.min.time(), timezone.utc)
     lo -= madrid_offset(lo)
     hi = datetime.combine(d + timedelta(days=1), datetime.min.time(), timezone.utc)
@@ -111,10 +128,12 @@ def _pct(p: float) -> str:
     return f"{round(p * 100)} %"
 
 
-# Píldoras (las mismas que la ficha de la web): SOLO mercados por equipo con "ventaja medida" (backtest
-# en ligas; en copas y femenino, además 50 graduadas en directo con IC95 bajo 0). En cada mercado y
-# equipo, la línea MÁS ALTA con el modelo entre el 60 % y el 90 %, sin las de 0,5 salvo "marca al
-# menos 1 gol"; como mucho 5, de mayor a menor %. Todas llevan ⭐ (la ventaja está medida).
+# Píldoras (las mismas que la ficha de la web). En cada mercado y equipo, la línea MÁS ALTA con el
+# modelo entre el 60 % y el 90 %, sin las de 0,5 salvo "marca" (goles y mitades); como mucho 5, de
+# mayor a menor %; ninguna con muestra insuficiente. Criterio actual (ALL_MARKETS_LIVE apagado): SOLO
+# mercados con "ventaja medida" (backtest en ligas; en copas y femenino, además 50 graduadas en
+# directo con IC95 bajo 0), todas con ⭐. Criterio nuevo: todos los mercados; ⭐ solo en las de
+# ventaja medida.
 EDGE = "ventaja medida"
 PILL_MIN, PILL_MAX, PILL_MAX_N = 0.60, 0.90, 5
 PILL_NOUN = {"corners": "córners", "cards": "tarjetas", "fouls": "faltas", "shots": "remates",
@@ -168,9 +187,10 @@ def pill_line_ok(key: str, line: float) -> bool:
     return line != 0.5 or key == "goals" or key in HALF_WHEN
 
 
-def match_pills(p: dict) -> list[dict]:
+def match_pills(p: dict, all_markets: Optional[bool] = None) -> list[dict]:
     if p.get("low_sample"):
         return []
+    every = _all(all_markets)
     out = []
     home, away = names(p)
     for key, _ in (BASKET_STATS if is_basket(p) else STATS):
@@ -179,14 +199,15 @@ def match_pills(p: dict) -> list[dict]:
             continue
         for side, team in (("home", home), ("away", away)):
             blk = (b.get("lines") or {}).get(side) or {}
-            if not _edge(blk):
+            star = _edge(blk)
+            if not star and not every:
                 continue
             lines = [v for v in (blk.get("lines") or {}).values()
                      if PILL_MIN <= v["p_model"] <= PILL_MAX and pill_line_ok(key, v["line"])]
             if not lines:
                 continue
             v = max(lines, key=lambda x: x["line"])
-            out.append({"team": team, "key": key, "line": v["line"], "p": v["p_model"]})
+            out.append({"team": team, "key": key, "line": v["line"], "p": v["p_model"], "star": star})
     return sorted(out, key=lambda x: -x["p"])[:PILL_MAX_N]
 
 
@@ -197,7 +218,26 @@ def pill_html(x: dict) -> str:
         body = f"{esc(x['team'])} <b>marca</b> {HALF_WHEN[x['key']]}"
     else:
         body = f"{esc(x['team'])} más de <b>{_line(x['line'])}</b> {PILL_NOUN[x['key']]}"
-    return f"⭐ {body} · <b>{_pct(x['p'])}</b>"
+    return f"{_star(x)}{body} · <b>{_pct(x['p'])}</b>"
+
+
+def _star(x: dict) -> str:
+    """«⭐ » si la píldora está validada en backtest (las antiguas, sin la clave, lo estaban todas)."""
+    return "⭐ " if x.get("star", x.get("edge", True)) else ""
+
+
+def pick_player_pill(pill: Optional[dict], all_markets: Optional[bool] = None) -> Optional[dict]:
+    """Píldora de jugador que se enseña (player_pill de fútbol o np_pill de baloncesto).
+    Formato antiguo (sin «edge»): era siempre de un mercado con ⭐. Formato nuevo: la mejor de todos
+    los mercados con «edge» (¿validado?) y, si esa no lo está, la mejor validada en «edge_best».
+    Criterio actual: solo validadas (la de «edge_best» si la principal no lo está). Nuevo: la mejor,
+    con ⭐ solo si está validada."""
+    if not pill or not pill.get("player"):
+        return None
+    if _all(all_markets) or pill.get("edge", True):
+        return pill
+    alt = pill.get("edge_best")
+    return alt if alt and alt.get("player") else None
 
 
 def player_pill_html(x: dict) -> str:
@@ -210,12 +250,12 @@ def player_pill_html(x: dict) -> str:
         body = f"{esc(x['player'])} ({esc(x['team'])}) da 1+ asistencia"
     else:
         body = f"{esc(x['player'])} ({esc(x['team'])}) más de <b>{ln}</b> {PP_NOUN.get(s, s)}"
-    return f"⭐ {body} · <b>{_pct(x['p'])}</b>"
+    return f"{_star(x)}{body} · <b>{_pct(x['p'])}</b>"
 
 
 def np_pill_html(x: dict) -> str:
     """Píldora de jugador de la NBA o de la Euroliga (np-v1): «⭐ Nombre (Equipo) más de X puntos · 72 %»."""
-    return (f"⭐ {esc(x['player'])} ({esc(x['team'])}) más de <b>{_line(x['line'])}</b> "
+    return (f"{_star(x)}{esc(x['player'])} ({esc(x['team'])}) más de <b>{_line(x['line'])}</b> "
             f"{NP_NOUN.get(x['stat'], x['stat'])} · <b>{_pct(x['p'])}</b>")
 
 
@@ -232,24 +272,28 @@ def group_icon_label(p: dict) -> str:
     return f"⚽ {DIV_NAMES.get(div, div)}"
 
 
-def match_block(p: dict, pills: list[dict] | None = None) -> str:
-    """Partido con sus píldoras ⭐ (sin el esperado de cada mercado: está en la web)."""
+def match_block(p: dict, pills: list[dict] | None = None, all_markets: Optional[bool] = None) -> str:
+    """Partido con sus píldoras (sin el esperado de cada mercado: está en la web)."""
     ko = madrid(_parse(p["kickoff_utc"]))
     home, away = names(p)
-    pills = match_pills(p) if pills is None else pills
+    every = _all(all_markets)
+    pills = match_pills(p, every) if pills is None else pills
     # NBA: la hora de Madrid cae en la madrugada siguiente al día del resumen
     late = " (madrugada)" if is_nba(p) and ko.date().isoformat() > str(p.get("date") or "")[:10] else ""
     out = [SEP, f"{group_icon_label(p)} · {ko:%H:%M}{late}", f"<b>{esc(home)} – {esc(away)}</b>"]
     out += [pill_html(x) for x in pills]
-    # Píldora de jugador (pp-v1): solo fútbol masculino de las 8 ligas.
-    if not is_basket(p) and p.get("group") not in ("cups", "women", "uefa"):
-        pp_pill = p.get("player_pill")
+    # Píldora de jugador (pp-v1): criterio actual, solo fútbol masculino de las 8 ligas (en copas,
+    # Europa y femenino los jugadores no tienen ⭐). Criterio nuevo: en cualquier grupo de fútbol que
+    # la traiga (hoy sports-agent solo la calcula en las 8 ligas).
+    if not is_basket(p) and (every or p.get("group") not in ("cups", "women", "uefa")):
+        pp_pill = pick_player_pill(p.get("player_pill"), every)
         if pp_pill:
             out.append(player_pill_html(pp_pill))
     # Píldora de jugador de la NBA y de la Euroliga (np-v1): la añade el runner a la ficha; como mucho 1
     # por partido. La ACB no tiene (sin box score por jugador): nunca lleva np_pill.
-    if is_basket(p) and p.get("np_pill"):
-        out.append(np_pill_html(p["np_pill"]))
+    np_pill = pick_player_pill(p.get("np_pill"), every) if is_basket(p) else None
+    if np_pill:
+        out.append(np_pill_html(np_pill))
     return "\n".join(out)
 
 
@@ -273,11 +317,11 @@ BASKET_FAIL = "⚠️ Baloncesto: no se pudieron montar sus fichas de hoy."
 UEFA_FAIL = "⚠️ Europa: no se pudieron leer sus fichas de hoy."
 
 
-def _basket_ok(p: dict) -> bool:
+def _basket_ok(p: dict, all_markets: Optional[bool] = None) -> bool:
     """¿Se puede montar esta ficha de baloncesto? (todo lo que build_messages le va a pedir)."""
     try:
         str(p["kickoff_utc"]), str(p["home_team"])
-        match_block(p, match_pills(p)[:TG_PILLS_MAX])
+        match_block(p, match_pills(p, all_markets)[:TG_PILLS_MAX], all_markets)
         pair_label(p)
         _group_rank(p)
         return True
@@ -286,16 +330,18 @@ def _basket_ok(p: dict) -> bool:
         return False
 
 
-def build_messages(previews: list[dict], day: date, avisos: Optional[list[str]] = None) -> list[str]:
-    """Resumen del día por hora de inicio: cada partido con alguna ⭐ con sus píldoras; los
-    que no tienen ninguna, juntos al final en «Sin tendencias destacadas». Si no cabe en un
-    mensaje se parte entre partidos (o entre nombres de la línea final). El último lleva el
-    enlace a la web.
+def build_messages(previews: list[dict], day: date, avisos: Optional[list[str]] = None,
+                   all_markets: Optional[bool] = None) -> list[str]:
+    """Resumen del día por hora de inicio: cada partido con alguna píldora (criterio actual: alguna
+    ⭐) con sus píldoras; los que no tienen ninguna, juntos al final en «Sin tendencias destacadas».
+    Si no cabe en un mensaje se parte entre partidos (o entre nombres de la línea final). El último
+    lleva el enlace a la web. all_markets=None → ALL_MARKETS_LIVE.
 
     Un fallo al leer (avisos, de read_day_previews) o al montar el baloncesto no afecta al resto:
     esas fichas se quitan y el último mensaje lleva un aviso."""
     avisos = list(avisos or [])
-    ok = [p for p in previews if not is_basket(p) or _basket_ok(p)]
+    every = _all(all_markets)
+    ok = [p for p in previews if not is_basket(p) or _basket_ok(p, every)]
     if len(ok) < len(previews) and BASKET_FAIL not in avisos:
         avisos.append(BASKET_FAIL)
     previews = ok
@@ -303,12 +349,17 @@ def build_messages(previews: list[dict], day: date, avisos: Optional[list[str]] 
         return []
     ms = sorted(previews, key=lambda p: (p["kickoff_utc"], _group_rank(p), p["home_team"]))
     dlabel = f"{WEEKDAYS[day.weekday()]} {day.day} {MONTHS[day.month - 1]}"
-    pills = [(p, match_pills(p)[:TG_PILLS_MAX]) for p in ms]
+    pills = [(p, match_pills(p, every)[:TG_PILLS_MAX]) for p in ms]
     with_pills = [(p, pl) for p, pl in pills if pl]
     without = [p for p, pl in pills if not pl]
     n = len(ms)
-    head = (f"<b>📊 TENDENCIAS · {dlabel}</b>\n{n} partido{'s' if n != 1 else ''}"
-            f" · {len(with_pills)} con ⭐\n{STAR_LEGEND}")
+    if every:
+        n_star = sum(1 for _, pl in with_pills if any(x["star"] for x in pl))
+        head = (f"<b>📊 TENDENCIAS · {dlabel}</b>\n{n} partido{'s' if n != 1 else ''}"
+                f" · {len(with_pills)} con tendencias · {n_star} con ⭐\n{STAR_LEGEND_ALL}")
+    else:
+        head = (f"<b>📊 TENDENCIAS · {dlabel}</b>\n{n} partido{'s' if n != 1 else ''}"
+                f" · {len(with_pills)} con ⭐\n{STAR_LEGEND}")
     cont = f"<b>📊 TENDENCIAS · {dlabel}</b> (sigue)"
     link = f'\n\n<a href="{WEB_URL}/#partidos/{day.isoformat()}">Fichas completas en la web</a>'
     msgs: list[str] = []
@@ -323,7 +374,7 @@ def build_messages(previews: list[dict], day: date, avisos: Optional[list[str]] 
         cur += sep + piece
 
     for p, pl in with_pills:
-        add(match_block(p, pl))
+        add(match_block(p, pl, every))
     if without:
         add(SEP)
         add("<b>Sin tendencias destacadas:</b> " + pair_label(without[0]))
@@ -338,11 +389,12 @@ def build_messages(previews: list[dict], day: date, avisos: Optional[list[str]] 
     return msgs
 
 
-def read_day_previews(lo: datetime, hi: datetime, avisos: Optional[list[str]] = None) -> list[dict]:
+def read_day_previews(lo: datetime, hi: datetime, avisos: Optional[list[str]] = None,
+                      reads: Optional[dict] = None) -> list[dict]:
     """Fichas del día de todas las colecciones. Si el baloncesto o Europa no se pueden leer, se sigue
     sin ellos y se deja el aviso en `avisos` (el fútbol, como siempre). Baloncesto: se lee hasta
     NBA_NIGHT_H horas más tarde y se filtra con in_summary_day (la NBA de esta noche entra; la de
-    anoche, ya jugada, no)."""
+    anoche, ya jugada, no). `reads` (opcional) recibe los documentos leídos por colección."""
     from google.cloud.firestore_v1.base_query import FieldFilter
     from shared.firestore_client import col
     day = madrid(lo).date()
@@ -355,13 +407,34 @@ def read_day_previews(lo: datetime, hi: datetime, avisos: Optional[list[str]] = 
              .where(filter=FieldFilter("kickoff_utc", "<", top.isoformat())))
         fail = {"match_previews_basket": BASKET_FAIL, "match_previews_uefa": UEFA_FAIL}.get(coll)
         if fail is None:
-            out.extend(s.to_dict() for s in q.stream())
+            docs = [s.to_dict() for s in q.stream()]
+            out.extend(docs)
+            if reads is not None:
+                reads[coll] = len(docs)
             continue
         try:
             docs = [s.to_dict() for s in q.stream()]
+            if reads is not None:
+                reads[coll] = len(docs)
             out.extend([p for p in docs if in_summary_day(p, day, lo, hi)] if basket else docs)
         except Exception:
             logger.warning("trends_summary: no se pudieron leer las fichas de %s", coll, exc_info=True)
             if avisos is not None:
                 avisos.append(fail)
+    return out
+
+
+def preview_day(previews: list[dict], day: date, avisos: Optional[list[str]] = None) -> dict:
+    """Vista previa SIN ENVIAR: el resumen del día con el criterio actual («solo ⭐») y con el nuevo
+    (todos los mercados, ⭐ como marca), con el texto de cada mensaje (ya troceado por el límite de
+    Telegram), su largo como lo cuenta Telegram y cuántos partidos llevan píldoras."""
+    out = {"day": day.isoformat(), "matches": len(previews), "live": ALL_MARKETS_LIVE}
+    for name, every in (("actual", False), ("nuevo", True)):
+        msgs = build_messages(previews, day, avisos, all_markets=every)
+        pills = [match_pills(p, every)[:TG_PILLS_MAX] for p in previews]
+        out[name] = {"messages": len(msgs), "lengths": [tg_len(m) for m in msgs],
+                     "with_pills": sum(1 for pl in pills if pl),
+                     "pills": sum(len(pl) for pl in pills),
+                     "star_pills": sum(1 for pl in pills for x in pl if x["star"]),
+                     "texts": msgs}
     return out
