@@ -7,9 +7,9 @@ Lista de próximos partidos (Highlightly): por fecha, /matches?leagueId={id}&dat
 la temporada en curso de UEFA_SEASONS (highlightly_loader). Cada (id, día) se lista UNA vez al entrar
 en la ventana de WINDOW_DAYS días y se guarda en match_previews_state/uefa. Tope propio al día
 (contador highlightly_uefa_fixtures): HL_UEFA_FIXTURES_DAILY_PRO hasta HL_PRO_UNTIL y
-HL_UEFA_FIXTURES_DAILY después. Hasta HL_PRO_UNTIL, las tres competiciones; después SOLO Champions y
-Europa League (la Conference no se puede graduar con la cuota gratuita: el mantenimiento solo pide el
-detalle de CL y EL con ficha).
+HL_UEFA_FIXTURES_DAILY después. Las tres competiciones siempre (17-dic-2026: la Conference vuelve tras
+el PRO, a petición del usuario; sus fichas no se gradúan con la cuota gratuita, porque el mantenimiento
+solo pide el detalle de CL y EL, y salen sin estrella).
 
 Modelo: el historial de liga de las 8 ligas, las segundas y B1/T1/G1/SC0 (CSV de football-data.co.uk) y
 los partidos europeos ya cargados (hl_team_stats grupo uefa, esta temporada y la anterior); cada ficha
@@ -57,15 +57,15 @@ LIVE_DOC = "mp-e1_live"
 GRADES_U = "match_preview_grades_uefa"
 MODEL_VERSION = mu.MODEL_VERSION
 HL_UEFA_FIXTURES_API = "highlightly_uefa_fixtures"   # contador propio
-HL_UEFA_FIXTURES_DAILY = 4          # tras el PRO: CL y EL, un día nuevo cada una ≈ 2 al día
+HL_UEFA_FIXTURES_DAILY = 6          # tras el PRO: CL, EL y ECL, un día nuevo cada una ≈ 3 al día
 HL_UEFA_FIXTURES_DAILY_PRO = 15
 ID_SOURCES = "hl_matches+hl_league_listing"   # versión del mapa de ids (otra = se recalcula)
 WINDOW_DAYS = 3
-POST_PRO_COMPS = ("CL", "EL")
+POST_PRO_COMPS = ("CL", "EL", "ECL")   # 17-dic-2026: la Conference vuelve
 
 
 def live_comps(today: date) -> tuple[str, ...]:
-    """Competiciones con ficha: las tres con el plan PRO; después, solo CL y EL."""
+    """Competiciones con ficha: las tres, con el plan PRO y después (POST_PRO_COMPS)."""
     from collectors.highlightly_players import HL_PRO_UNTIL
     return mu.COMPS if today <= HL_PRO_UNTIL else POST_PRO_COMPS
 

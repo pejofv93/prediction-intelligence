@@ -517,9 +517,9 @@ async def run_cup_previews_job(dry_run: bool = True, highlightly: bool = True) -
 
 @app.post("/run-uefa-previews", dependencies=[Depends(verify_token)])
 async def run_uefa_previews_job(dry_run: bool = True, highlightly: bool = True) -> StreamingResponse:
-    """Europa (mp-e1): fichas de los próximos 3 días en match_previews_uefa (CL, EL y ECL con el plan
-    PRO; solo CL y EL después). Lista de partidos: cada (id, día) se lista una vez en Highlightly
-    (tope propio: 15 al día con PRO, 4 después). Sin match_preview_metrics/mp-e1_backtest no escribe
+    """Europa (mp-e1): fichas de los próximos 3 días en match_previews_uefa (CL, EL y ECL; la ECL
+    sin graduar tras el PRO). Lista de partidos: cada (id, día) se lista una vez en Highlightly
+    (tope propio: 15 al día con PRO, 6 después). Sin match_preview_metrics/mp-e1_backtest no escribe
     fichas. dry_run=true por defecto: no escribe fichas, pero guarda el listado nuevo. Resumen solo
     con recuentos."""
     from analyzers.match_preview_uefa_live import run_uefa_previews

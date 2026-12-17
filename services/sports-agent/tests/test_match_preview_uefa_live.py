@@ -80,16 +80,16 @@ def test_fichas_dry_run_cuenta_y_marca_lo_que_no_tiene_datos():
     assert out["aviso"].startswith("sin ids")           # lids=[]: no se lista nada (ni se pide)
 
 
-def test_tras_el_pro_solo_champions_y_europa_league():
+def test_tras_el_pro_siguen_las_tres_competiciones():
     fixtures = [_fx(1, "CL", SP[0], BE[1], IDS[SP[0]], IDS[BE[1]], ko="2026-12-17T20:00:00+00:00"),
                 _fx(2, "ECL", SP[2], BE[3], IDS[SP[2]], IDS[BE[3]], ko="2026-12-17T20:00:00+00:00")]
     out = _previews(fixtures, now=datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc))
     assert out["ok"] and not out["state_saved"]
-    assert out["fixtures_window"] == 1 and {p["comp"] for p in out["previews"]} == {"CL"}
-    assert ul.live_comps(date(2026, 12, 12)) == ("CL", "EL", "ECL") and ul.live_comps(date(2026, 12, 13)) == ("CL", "EL")
+    assert out["fixtures_window"] == 2 and {p["comp"] for p in out["previews"]} == {"CL", "ECL"}
+    assert ul.live_comps(date(2026, 12, 12)) == ("CL", "EL", "ECL") and ul.live_comps(date(2026, 12, 13)) == ("CL", "EL", "ECL")
     seasons = {"CL": [(9001, 2026), (9001, 2025)], "EL": [(9002, 2026)], "ECL": [(9003, 2026)]}
     assert ul.live_league_ids(NOW, seasons) == [(9001, "CL"), (9002, "EL"), (9003, "ECL")]
-    assert ul.live_league_ids(datetime(2026, 12, 20, tzinfo=timezone.utc), seasons) == [(9001, "CL"), (9002, "EL")]
+    assert ul.live_league_ids(datetime(2026, 12, 20, tzinfo=timezone.utc), seasons) == [(9001, "CL"), (9002, "EL"), (9003, "ECL")]
     assert ul.fixtures_cap(date(2026, 12, 12)) == ul.HL_UEFA_FIXTURES_DAILY_PRO
     assert ul.fixtures_cap(date(2026, 12, 13)) == ul.HL_UEFA_FIXTURES_DAILY
 
