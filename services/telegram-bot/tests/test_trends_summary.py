@@ -458,6 +458,21 @@ def test_pildora_jugador_formatos_y_modos():
     assert "\nBea Dos (Barcelona) más de <b>0,5</b> remates a puerta · <b>81 %</b>" in nuevo and "⭐" not in nuevo
 
 
+def test_pildora_jugador_mercados_nuevos():
+    """17-dic: mercados nuevos pp-v1 (faltas, paradas…) con su nombre y ⭐ solo si validados."""
+    def txt(stat, line, edge=True):
+        pill = {"player": "Ana Uno", "team": "Barcelona", "stat": stat, "line": line, "p": 0.7, "edge": edge}
+        return ts.player_pill_html(pill)
+    assert txt("fouls_c", 1.5) == "⭐ Ana Uno (Barcelona) más de <b>1,5</b> faltas cometidas · <b>70 %</b>"
+    assert txt("fouls_d", 2.5) == "⭐ Ana Uno (Barcelona) más de <b>2,5</b> faltas recibidas · <b>70 %</b>"
+    assert txt("saves", 2.5) == "⭐ Ana Uno (Barcelona) más de <b>2,5</b> paradas · <b>70 %</b>"
+    assert txt("cards", 1.5, False) == "Ana Uno (Barcelona) más de <b>1,5</b> tarjetas · <b>70 %</b>"
+    # 0,5 con texto propio (hoy sports-agent solo manda la de goles)
+    assert txt("ga", 0.5) == "⭐ Ana Uno (Barcelona) <b>marca o asiste</b> · <b>70 %</b>"
+    assert txt("cards", 0.5, False) == "Ana Uno (Barcelona) <b>ve tarjeta</b> · <b>70 %</b>"
+    assert txt("goals", 0.5) == "⭐ Ana Uno (Barcelona) <b>marca</b> · <b>70 %</b>"
+
+
 def test_pildora_jugador_en_europa_solo_con_el_criterio_nuevo():
     uefa = {**_preview(div="CL"), "group": "uefa", "player_pill": {**_PILL_OLD, "edge": False}}
     assert "Ana Uno" not in ts.match_block(uefa, [], False)

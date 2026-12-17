@@ -140,9 +140,16 @@ PILL_NOUN = {"corners": "córners", "cards": "tarjetas", "fouls": "faltas", "sho
              "sot": "remates a puerta", "goals": "goles",
              "ht_goals": "goles en la 1ª parte", "h2_goals": "goles en la 2ª parte",
              "pts": "puntos", "reb": "rebotes", "ast": "asistencias", "fg3m": "triples"}
-# Jugadores (pp-v1): nombres de estadística en la píldora.
+# Jugadores (pp-v1): nombres de estadística en la píldora. Mercados nuevos (17-dic): marca o asiste,
+# tarjeta, faltas cometidas / recibidas y paradas (porteros); salen cuando sports-agent los encienda.
 PP_NOUN = {"shots": "remates", "sot": "remates a puerta", "off": "remates fuera",
-           "goals": "goles", "assists": "asistencias"}
+           "goals": "goles", "assists": "asistencias",
+           "ga": "goles + asistencias", "cards": "tarjetas", "fouls_c": "faltas cometidas",
+           "fouls_d": "faltas recibidas", "saves": "paradas"}
+# Línea 0,5 con texto propio («marca», «da 1+ asistencia»…). Hoy sports-agent solo manda 0,5 de goles
+# (regla «sin 0,5 salvo marca»); «marca o asiste» y «ve tarjeta» quedan listos por si se abren.
+PP_ZERO_HALF = {"goals": "<b>marca</b>", "assists": "da 1+ asistencia",
+                "ga": "<b>marca o asiste</b>", "cards": "<b>ve tarjeta</b>"}
 
 
 # Jugadores de la NBA (np-v1): nombres de estadística en la píldora.
@@ -244,10 +251,8 @@ def player_pill_html(x: dict) -> str:
     """Píldora de jugador (pp-v1): «⭐ Nombre (Equipo) más de X remates · 72 %»."""
     ln = _line(x["line"])
     s = x["stat"]
-    if s == "goals" and x["line"] == 0.5:
-        body = f"{esc(x['player'])} ({esc(x['team'])}) <b>marca</b>"
-    elif s == "assists" and x["line"] == 0.5:
-        body = f"{esc(x['player'])} ({esc(x['team'])}) da 1+ asistencia"
+    if x["line"] == 0.5 and s in PP_ZERO_HALF:
+        body = f"{esc(x['player'])} ({esc(x['team'])}) {PP_ZERO_HALF[s]}"
     else:
         body = f"{esc(x['player'])} ({esc(x['team'])}) más de <b>{ln}</b> {PP_NOUN.get(s, s)}"
     return f"{_star(x)}{body} · <b>{_pct(x['p'])}</b>"
