@@ -315,6 +315,19 @@ def needs_listing(state: Optional[dict], now: datetime) -> bool:
 
 # ── Almacén (Firestore) ────────────────────────────────────────────────────────
 
+# Colecciones que las fichas copian en match_previews_cache (analyzers/match_preview_docs_cache): cada
+# escritura lleva loaded_at para que la copia lea solo lo nuevo (17-dic, cuota gratis de Firestore).
+STAMPED = (TEAM_STATS, PLAYERS, UEFA_PLAYERS)
+
+
+def _stamped(coll: str, docs: dict) -> dict:
+    if coll not in STAMPED or not docs:
+        return docs
+    from analyzers.match_preview_docs_cache import STAMP, stamp_now
+    at = stamp_now()
+    return {k: {**v, STAMP: at} for k, v in docs.items()}
+
+
 class FirestoreStore:
     def get(self, coll: str, doc_id: str) -> Optional[dict]:
         from shared.firestore_client import col
@@ -333,7 +346,7 @@ class FirestoreStore:
 
     def put(self, coll: str, docs: dict) -> None:
         from shared.firestore_client import col, get_client
-        items = list(docs.items())
+        items = list(_stamped(coll, docs).items())
         for k in range(0, len(items), 400):
             batch = get_client().batch()
             for doc_id, doc in items[k:k + 400]:
@@ -343,7 +356,7 @@ class FirestoreStore:
     def replace(self, coll: str, docs: dict) -> None:
         """Como put, pero sustituye el documento entero (sin merge)."""
         from shared.firestore_client import col, get_client
-        items = list(docs.items())
+        items = list(_stamped(coll, docs).items())
         for k in range(0, len(items), 400):
             batch = get_client().batch()
             for doc_id, doc in items[k:k + 400]:

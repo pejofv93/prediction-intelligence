@@ -35,7 +35,7 @@ from analyzers.match_preview_store import (
     content_hash, decide, freeze_at, grade_preview, rows_from_grades, validity,
 )
 from analyzers.match_preview_women_store import (
-    backtest_doc_id, params_from_backtest, read_backtest_doc, read_women_docs,
+    backtest_doc_id, params_from_backtest, read_backtest_doc,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,6 +66,19 @@ def star_labels(live_metrics: Optional[dict], divs, n_min: int = STARS_AFTER_LIV
 
 def read_live_metrics() -> dict:
     return (_get_doc(METRICS, live_doc_id()) or {}).get("metrics") or {}
+
+
+def read_women_docs_cached(hl_seasons: list[int], now: datetime, save: bool = False) -> list[dict]:
+    """Como read_women_docs(hl_seasons), por la copia incremental de match_preview_docs_cache (17-dic,
+    cuota gratis de Firestore: antes ~1.650 documentos por pasada; ahora la copia + solo los cargados
+    desde la anterior). save: guardar la copia nueva (no en dry-run)."""
+    from analyzers import match_preview_docs_cache as dc
+    from analyzers.match_preview_store import season_values
+    src = dc.Source("hl_team_stats_women", "hl_team_stats",
+                    [("group", "==", "women"), ("season", "in", season_values(hl_seasons))],
+                    dc.project_fields(dc.TEAM_STATS_FIELDS))
+    docs, _ = dc.load(src, now, save=save)
+    return list(docs.values())
 
 
 def live_doc_id() -> str:
@@ -234,7 +247,7 @@ async def run_women_previews(dry_run: bool = True, now: Optional[datetime] = Non
     if docs is None:
         # Solo la temporada en curso y la anterior: lo único que usa el historial (prev_season).
         cur = current_hl_season(now)
-        docs = await asyncio.to_thread(read_women_docs, [cur - 1, cur])
+        docs = await asyncio.to_thread(read_women_docs_cached, [cur - 1, cur], now, not dry_run)
     hist = mw.history(mw.matches_from_hl(docs))
     season = mw.season_code(current_hl_season(now))
 

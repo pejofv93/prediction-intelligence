@@ -44,16 +44,19 @@ def test_read_seasons_si_firestore_la_rechaza_lee_como_antes(monkeypatch):
 
 
 def test_uefa_lee_solo_sus_temporadas(monkeypatch):
+    """Desde el 17-dic por la copia incremental (match_preview_docs_cache) con el mismo filtro."""
+    from analyzers import match_preview_docs_cache as dc
     seen = []
 
-    def fake(name, where=None, **kw):
-        seen.append(where)
-        return iter([_Snap({"date": "2025-10-01"}), _Snap({"date": "2023-10-01"}), _Snap({"date": None})])
-    monkeypatch.setattr(fc, "iter_all", fake)
+    def fake_load(src, now, save=False, io=None):
+        seen.append((src.coll, src.where, save))
+        return {"1": {"date": "2025-10-01"}, "2": {"date": "2023-10-01"}, "3": {"date": None}}, {}
+    monkeypatch.setattr(dc, "load", fake_load)
     assert ul.hl_start_years({"2526", "2425"}) == [2024, 2025]
     docs = ul._read_uefa_docs({"2526", "2425"})
     assert docs == [{"date": "2025-10-01"}]                              # el filtro por fecha sigue
-    assert seen == [[("group", "==", "uefa"), ("season", "in", ["2024", 2024, "2025", 2025])]]
+    assert seen == [("hl_team_stats", [("group", "==", "uefa"), ("season", "in", ["2024", 2024, "2025", 2025])],
+                     False)]
 
 
 def test_iter_all_acepta_varios_filtros(monkeypatch):

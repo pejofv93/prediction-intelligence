@@ -10,9 +10,12 @@ score de liga), sin nombres. Un equipo de una liga sin box score (fuera de las 8
 jugadores.
 
 Lectura (solo Firestore, 0 peticiones a Highlightly):
-  hl_match_players  temporadas RECENT_SEASONS (consulta por temporada; se queda solo con lo que usa el
-                    modelo y los nombres aparte, para no llenar la memoria del servicio)
+  hl_match_players  temporadas RECENT_SEASONS (se queda solo con lo que usa el modelo y los nombres
+                    aparte, para no llenar la memoria del servicio)
   hl_uefa_match_players  la temporada en curso (alineaciones de Europa; puede no haber ninguna)
+  Desde el 17-dic las dos van por la copia incremental de match_preview_docs_cache (fuentes
+  players_source / uefa_players_source, compartidas con las fichas de liga): cada pasada lee la copia
+  (pocos documentos) y solo los box scores cargados desde la anterior, no ~4.400 documentos.
 
 REF_LIVE: interruptor de las pasadas programadas. Encendido el 9-dic-2026 (decisión del usuario, tras
 la prueba sin escribir players-ref-show: 27 de 45 partidos de Europa con jugadores, 0 ⭐). Si la memoria
@@ -80,11 +83,42 @@ def _read_season_docs(coll: str, seasons: Iterable[str]) -> Iterable[dict]:
             yield snap.to_dict() or {}
 
 
-def load_and_build(fixtures: list[dict], now: datetime, read: Optional[Callable] = None) -> dict:
-    """Lee Firestore y devuelve {match_id: pp_players}. read(coll, seasons) para tests."""
+def players_source():
+    """hl_match_players de las temporadas RECENT_SEASONS (las 8 ligas y SP2), para la copia incremental."""
+    from analyzers import match_preview_docs_cache as dc
+    from analyzers.match_preview_store import season_values
+    return dc.Source("hl_match_players", PLAYERS, [("season", "in", season_values(pp.RECENT_SEASONS))],
+                     dc.project_box)
+
+
+def uefa_players_source(season: str):
+    from analyzers import match_preview_docs_cache as dc
+    return dc.Source("hl_uefa_match_players", PLAYERS_EU, [("season", "==", season)], dc.project_box)
+
+
+def cached_box_docs(src, now: datetime, save: bool) -> Iterable[dict]:
+    """Documentos (con los campos que usan games_from_docs y lineups_from_docs) de la copia incremental.
+    Generador: la copia se lee al empezar a recorrerlo y cada documento reducido se suelta al darlo."""
+    from analyzers import match_preview_docs_cache as dc
+    docs, _ = dc.load(src, now, save=save)
+    while docs:
+        yield dc.unproject_box(docs.popitem()[1])
+
+
+def _read_cached(coll: str, seasons: Iterable[str], now: datetime, save: bool) -> Iterable[dict]:
+    src = players_source() if coll == PLAYERS else uefa_players_source(tuple(seasons)[0])
+    return cached_box_docs(src, now, save)
+
+
+def load_and_build(fixtures: list[dict], now: datetime, read: Optional[Callable] = None,
+                   save: bool = False) -> dict:
+    """Lee Firestore y devuelve {match_id: pp_players}. read(coll, seasons) para tests y para la prueba
+    sin escribir (players_ref_show); sin read, la copia incremental (save: guardar la copia nueva)."""
     if not fixtures:
         return {}
-    read = read or _read_season_docs
+    if read is None:
+        def read(coll, seasons):
+            return _read_cached(coll, seasons, now, save)
     cur = season_of(now.date().isoformat())
     hist, names, lineups = build(read(PLAYERS, pp.RECENT_SEASONS), read(PLAYERS_EU, (cur,)),
                                  now.date().isoformat())
@@ -103,16 +137,20 @@ def summary_counts(fixtures: list[dict], data: dict) -> dict:
 
 
 async def for_previews(fxs: list[dict], now: datetime, players: Optional[bool], loader, summary: dict,
-                       tag: str) -> dict:
+                       tag: str, save: bool = False) -> dict:
     """{match_id: pp_players} para las fichas de una pasada (fxs con match_id, date, hl_home_id y
     hl_away_id). players None = REF_LIVE. Un fallo no tumba las fichas: salen sin la sección y queda
-    un aviso en summary["errors"]; summary["jugadores"] = recuentos."""
+    un aviso en summary["errors"]; summary["jugadores"] = recuentos. save: guardar la copia incremental
+    de los box scores (las pasadas que escriben; en dry-run no)."""
     if not (REF_LIVE if players is None else players) or not fxs:
         return {}
     fixtures = [{"match_id": fx["match_id"], "date": fx["date"], "home_id": fx["hl_home_id"],
                  "away_id": fx["hl_away_id"]} for fx in fxs]
     try:
-        data = await asyncio.to_thread(loader or load_and_build, fixtures, now)
+        if loader is None:
+            data = await asyncio.to_thread(load_and_build, fixtures, now, None, save)
+        else:
+            data = await asyncio.to_thread(loader, fixtures, now)
     except Exception:
         logger.error("%s: jugadores no disponibles", tag, exc_info=True)
         summary["errors"].append("aviso: jugadores no disponibles (ver logs del servicio)")

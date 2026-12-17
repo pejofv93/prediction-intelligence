@@ -16,8 +16,7 @@ from tests.test_match_preview import _league, _m
 def _sin_jugadores(monkeypatch):
     """_pp_load lee Firestore de verdad (hl_match_players, desde eb2214e): sin esto, un test que no
     pasa labels_doc se queda colgado reintentando contra Firestore."""
-    monkeypatch.setattr(st, "_pp_load", lambda fx, now: (None, None, None, None))
-    monkeypatch.setattr(st, "_pp_counts", lambda fx: {})          # sin recuento: siempre carga
+    monkeypatch.setattr(st, "_pp_load", lambda fx, now, save=False: (None, None, None, None))
 
 NOW = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
 
@@ -365,33 +364,16 @@ def test_web_np_players_solo_en_baloncesto():
     assert "np_players" not in st.web_match({**_frozen_preview(), "np_players": sec})   # el fútbol no
 
 
-def test_jugadores_reutilizados_si_hl_match_players_no_cambia(monkeypatch):
-    written = {}
+def test_jugadores_se_cargan_cada_pasada_y_la_copia_solo_se_guarda_si_escribe(monkeypatch):
+    """17-dic: sin reutilización por recuento; _pp_load (copia incremental) en cada pasada, con
+    save=True solo si la pasada escribe."""
+    written, loads = {}, []
     monkeypatch.setattr(st, "_set_docs", lambda coll, docs: written.setdefault(coll, {}).update(docs))
-    monkeypatch.setattr(st, "_pp_counts", lambda fx: {"SP1": 500})
-    monkeypatch.setattr(st, "_pp_load", lambda fx, now: pytest.fail("no debe recargar hl_match_players"))
-    f = _fixture()
-    pill = {"player": "X", "market": "shots", "pct": 64}
-    prev = {"player_pill": pill, "pp_players": {"home": []}}
-    state = {"pp": {"counts": {"SP1": 500}, "loaded_at": (NOW - timedelta(hours=10)).isoformat()}}
-    out = asyncio.run(st.run_match_previews(
-        dry_run=False, now=NOW, fixtures=_fixtures(f), matches=_league(rounds=4), labels_doc={"metrics": {}},
-        existing={f["match_id"]: prev}, state=state))
-    assert out["players"].startswith("reutilizados")
-    doc = written[st.PREVIEWS][f["match_id"]]
-    assert doc["player_pill"] == pill and doc["pp_players"] == {"home": []}
-    assert written[st.STATE]["previews"]["pp"] == state["pp"]       # conserva la fecha de la carga
-
-
-def test_jugadores_se_cargan_y_se_apunta_el_recuento(monkeypatch):
-    written = {}
-    monkeypatch.setattr(st, "_set_docs", lambda coll, docs: written.setdefault(coll, {}).update(docs))
-    monkeypatch.setattr(st, "_pp_counts", lambda fx: {"SP1": 501})
-    loads = []
-    monkeypatch.setattr(st, "_pp_load", lambda fx, now: loads.append(1) or (None, None, None, None))
-    state = {"pp": {"counts": {"SP1": 500}, "loaded_at": (NOW - timedelta(hours=10)).isoformat()}}
-    out = asyncio.run(st.run_match_previews(
-        dry_run=False, now=NOW, fixtures=_fixtures(_fixture()), matches=_league(rounds=4),
-        labels_doc={"metrics": {}}, existing={}, state=state))
-    assert loads == [1] and out["players"] == "cargados"
-    assert written[st.STATE]["previews"]["pp"] == {"counts": {"SP1": 501}, "loaded_at": NOW.isoformat()}
+    monkeypatch.setattr(st, "_pp_load", lambda fx, now, save=False: loads.append(save) or (None, None, None, None))
+    for dry in (False, True):
+        out = asyncio.run(st.run_match_previews(
+            dry_run=dry, now=NOW, fixtures=_fixtures(_fixture()), matches=_league(rounds=4),
+            labels_doc={"metrics": {}}, existing={}, state={}))
+        assert out["players"] == "cargados"
+    assert loads == [True, False]
+    assert "pp" not in written[st.STATE]["previews"]

@@ -312,7 +312,8 @@ async def run_cup_previews(dry_run: bool = True, now: Optional[datetime] = None,
     from analyzers import match_preview_players_ref as pr
     ppl = await pr.for_previews([{**fx, "hl_home_id": hl_ids[fx["match_id"]][0],
                                "hl_away_id": hl_ids[fx["match_id"]][1]} for fx in fxs],
-                             now, players, players_loader, summary, "cup_previews")
+                             now, players, players_loader, summary, "cup_previews",
+                             save=not dry_run)
     for fx, pred in zip(fxs, preds):
         content = cup_preview_content(fx, pred, BACKTEST_DOC)
         if ppl.get(fx["match_id"]):

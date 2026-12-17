@@ -28,3 +28,33 @@ def _sin_firestore_jugadores(monkeypatch):
     Firestore; la lectura devuelve vacío salvo que el test pase su propio read/players_loader."""
     from analyzers import match_preview_players_ref as pr
     monkeypatch.setattr(pr, "_read_season_docs", lambda coll, seasons: iter([]))
+
+
+class _CopiaVacia:
+    """match_preview_docs_cache sin Firestore: sin copia, colecciones vacías y guardar no hace nada."""
+
+    def get_meta(self, name):
+        return None
+
+    def get_chunks(self, name, n):
+        return []
+
+    def put(self, name, meta, chunks, old_n):
+        pass
+
+    def full_read(self, src):
+        return iter([])
+
+    def changed_since(self, coll, cut, limit):
+        return []
+
+    def count(self, src):
+        return 0
+
+
+@pytest.fixture(autouse=True)
+def _sin_firestore_copias(monkeypatch):
+    """Copia incremental de las fichas (17-dic): ningún test lee ni escribe Firestore por ella; los tests
+    de la copia pasan su propio io."""
+    from analyzers import match_preview_docs_cache as dc
+    monkeypatch.setattr(dc, "FirestoreIO", _CopiaVacia)

@@ -199,11 +199,18 @@ def hl_start_years(seasons: set) -> list[int]:
     return sorted({2000 + int(str(x)[:2]) for x in seasons if len(str(x)) == 4 and str(x).isdigit()})
 
 
-def _read_uefa_docs(seasons: set) -> list[dict]:
-    from analyzers.match_preview_store import read_seasons, season_values
+def _read_uefa_docs(seasons: set, now: Optional[datetime] = None, save: bool = False) -> list[dict]:
+    """hl_team_stats del grupo uefa de esas temporadas, por la copia incremental de
+    match_preview_docs_cache (17-dic, cuota gratis de Firestore: antes ~1.800 documentos por pasada;
+    ahora la copia + solo los cargados desde la anterior). save: guardar la copia nueva (no en dry-run)."""
+    from analyzers import match_preview_docs_cache as dc
+    from analyzers.match_preview_store import season_values
     # Solo las temporadas que se usan (antes, el grupo uefa entero); el filtro por fecha de abajo manda.
-    docs = read_seasons("hl_team_stats", ("group", "==", "uefa"), season_values(hl_start_years(seasons)))
-    return [d for d in docs if d.get("date") and mc.season_of(d["date"][:10]) in seasons]
+    src = dc.Source("hl_team_stats_uefa", "hl_team_stats",
+                    [("group", "==", "uefa"), ("season", "in", season_values(hl_start_years(seasons)))],
+                    dc.project_fields(dc.TEAM_STATS_FIELDS))
+    docs, _ = dc.load(src, now or datetime.now(timezone.utc), save=save)
+    return [d for d in docs.values() if d.get("date") and mc.season_of(d["date"][:10]) in seasons]
 
 
 def build_engine(hist: mp.History, resolve, uefa_docs: list[dict], today: str) -> tuple[mu.Engine, Counter]:
@@ -303,7 +310,8 @@ async def run_uefa_previews(dry_run: bool = True, now: Optional[datetime] = None
         tdiv = mu.team_divs_all(hist)
         resolve = mu.make_resolver(ids, tdiv)
         if uefa_docs is None:
-            uefa_docs = await asyncio.to_thread(_read_uefa_docs, {season, mp.prev_season(season)})
+            uefa_docs = await asyncio.to_thread(_read_uefa_docs, {season, mp.prev_season(season)}, now,
+                                                not dry_run)
         engine, ecounts = build_engine(hist, resolve, uefa_docs, now.date().isoformat())
         summary["engine"] = {"europeos_previos": ecounts["europeos_previos"], "n_fit": engine.n_fit,
                              "con_factor": bool(engine.beta)}
@@ -321,7 +329,8 @@ async def run_uefa_previews(dry_run: bool = True, now: Optional[datetime] = None
             preds.append(pred)
         del engine, hist, matches, uefa_docs     # memoria: el modelo de equipos ya no hace falta
         from analyzers import match_preview_players_ref as pr
-        ppl = await pr.for_previews(fxs, now, players, players_loader, summary, "uefa_previews")
+        ppl = await pr.for_previews(fxs, now, players, players_loader, summary, "uefa_previews",
+                                    save=not dry_run)
         for fx, pred in zip(fxs, preds):
             content = uefa_preview_content(fx, pred, BACKTEST_DOC)
             if ppl.get(fx["match_id"]):
