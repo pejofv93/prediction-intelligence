@@ -50,9 +50,10 @@ GRADE_LOOKBACK_DAYS = 14
 HL_RECHECK_H = 20                   # (liga, día) mirado en Highlightly hace menos → no se repite
 _HTTP_TIMEOUT = 30.0
 REVIEW_DIVS = ("N1", "P1")          # DED y PPL: alias a revisar aparte en el dry-run
-# Mitades (17-dic): apagadas hasta ver su backtest (only=half). Encendidas, las fichas de las 8 ligas las
-# calculan y la web y Telegram las enseñan (píldora solo con ventaja medida).
-HALVES_LIVE = False
+# Mitades (17-dic): backtest only=half escrito el 17-dic (⭐ solo en mercados por equipo: 1ª parte N1 y
+# P1; 2ª parte I1, P1 y SP1; los totales sin ⭐). Encendidas: las fichas de las 8 ligas las calculan y la
+# web y Telegram las enseñan.
+HALVES_LIVE = True
 
 
 def backtest_doc_id(version: str = mp.MODEL_VERSION) -> str:
