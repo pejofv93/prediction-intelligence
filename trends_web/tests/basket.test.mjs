@@ -42,17 +42,26 @@ test("grupo propio: Baloncesto · Euroliga, sin mezclarse con una liga de fútbo
   assert.equal(api.groupKey({ group: "men", div: "SP1" }), "SP1");
 });
 
-test("píldoras: solo mercados por equipo con ventaja medida, línea más alta entre 60 y 90 %", () => {
+test("píldoras: todos los mercados por equipo (⭐ solo si ventaja medida), línea más alta entre 60 y 90 %", () => {
   const m = basketMatch();
+  // Criterio del 17-dic: "solo referencia" también da píldora (sin ⭐); el total nunca.
+  const ref = api.matchPills(m);
+  assert.equal(ref.length, 5);
+  assert.ok(ref.every((x) => x.star === false && x.p === 0.8));
+  for (const s of ["pts", "reb", "ast", "fg3m"])
+    for (const side of ["home", "away"]) m.stats[s].blocks[side] = blk("solo referencia", [[80.5, 0.5]]);
   assert.deepEqual(api.matchPills(m), []);              // el total no da píldora, aunque tenga ventaja
+  m.stats.reb.blocks.home = blk("solo referencia", [[30.5, 0.66]]);
   m.stats.pts.blocks.home = blk("ventaja medida", [[75.5, 0.86], [80.5, 0.71], [85.5, 0.55], [90.5, 0.3]]);
   m.stats.fg3m.blocks.away = blk("ventaja medida", [[7.5, 0.95], [9.5, 0.62]]);
   const out = api.matchPills(m);
-  assert.equal(out.length, 2);
-  assert.deepEqual(out.map((x) => [x.side, x.p]), [["home", 0.71], ["away", 0.62]]);   // de mayor a menor %
+  assert.equal(out.length, 3);
+  assert.deepEqual(out.map((x) => [x.side, x.p, x.star]),
+                   [["home", 0.71, true], ["home", 0.66, false], ["away", 0.62, true]]);   // de mayor a menor %
   const text = (b) => b.map((k) => (typeof k === "string" ? k : k.text)).join("");
   assert.equal(text(out[0].body), "Zorrovia Norte más de 80,5 puntos");
-  assert.equal(text(out[1].body), "Quimeria Valle más de 9,5 triples");
+  assert.equal(text(out[1].body), "Zorrovia Norte más de 30,5 rebotes");
+  assert.equal(text(out[2].body), "Quimeria Valle más de 9,5 triples");
   assert.deepEqual(api.matchPills({ ...m, low_sample: true }), []);
 });
 

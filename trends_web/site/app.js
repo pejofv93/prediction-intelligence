@@ -338,17 +338,17 @@ function initials(name) {
   return (w.length === 1 ? w[0].slice(0, 3) : w.slice(0, 3).map((x) => x[0]).join("")).toUpperCase();
 }
 
-// Píldoras "Tendencias del partido" (lo mismo en Telegram): SOLO mercados por equipo con "ventaja
-// medida" (en copas y femenino, además 50 graduadas en directo con IC95 bajo 0). En cada mercado y
-// equipo, la línea MÁS ALTA con el modelo entre el 60 % y el 90 %, sin las de 0,5 salvo "marca al
-// menos 1 gol"; como mucho 5, de mayor a menor %. Todas con ⭐: el modelo acierta más que la liga.
-// Baloncesto: las mismas reglas que las ligas de fútbol (ventaja medida en el backtest de bp-v1).
+// Píldoras "Tendencias del partido" (lo mismo en Telegram). Criterio del 17-dic-2026 (decisión del
+// usuario): salen TODOS los mercados por equipo, tengan o no "ventaja medida"; la ⭐ es solo la marca
+// de "validado en backtest" (label "ventaja medida") al lado de la que la tenga. En cada mercado y
+// equipo, la línea MÁS ALTA con el modelo entre el 60 % y el 90 %, sin las de 0,5 salvo "marca"
+// (goles y mitades); como mucho 5, de mayor a menor %. Muestra insuficiente: ninguna.
 const PILL_MIN = 0.60, PILL_MAX = 0.90, PILL_MAX_N = 5;
 const PILL_NOUN = { corners: "córners", cards: "tarjetas", fouls: "faltas", shots: "remates",
                     sot: "remates a puerta", goals: "goles",
                     ht_goals: "goles en la 1ª parte", h2_goals: "goles en la 2ª parte",
                     pts: "puntos", reb: "rebotes", ast: "asistencias", fg3m: "triples" };
-const STAR_LEGEND = "⭐ = el modelo acierta más que la media de la liga";
+const STAR_LEGEND = "⭐ = validado en backtest: el modelo acierta más que la media de la liga";
 const HALF_WHEN = { ht_goals: " en la 1ª parte", h2_goals: " en la 2ª parte" };
 function pillBody(team, stat, ln) {
   if (ln === 0.5 && ZERO_HALF_OK(stat))
@@ -364,11 +364,10 @@ function matchPills(m) {
     if (!s || !s.available) continue;
     for (const side of ["home", "away"]) {
       const blk = s.blocks[side] || {};
-      if (blk.label !== "ventaja medida") continue;
       const ok = (blk.lines || []).filter(([ln, pm]) => pm >= PILL_MIN && pm <= PILL_MAX && (ln !== 0.5 || ZERO_HALF_OK(stat)));
       if (!ok.length) continue;
       const [ln, pm] = ok.reduce((x, y) => (y[0] > x[0] ? y : x));
-      out.push({ side, body: pillBody(m[side], stat, ln), p: pm });
+      out.push({ side, body: pillBody(m[side], stat, ln), p: pm, star: blk.label === "ventaja medida" });
     }
   }
   return out.sort((a, b) => b.p - a.p).slice(0, PILL_MAX_N);
@@ -527,12 +526,13 @@ function renderMatch() {
         el("h2", { text: "Tendencias del partido" }),
         el("span", { class: "muted", text: `${STAR_LEGEND}. De más a menos probable` })),
       pills.length
-        ? el("div", { class: "pills" }, ...pills.map((x) => el("span", { class: "tpill star",
-            title: "Mercado con ventaja medida: el modelo acierta más que la media de la liga" },
+        ? el("div", { class: "pills" }, ...pills.map((x) => el("span", { class: x.star ? "tpill star" : "tpill",
+            title: x.star ? "Validado en backtest: en este mercado el modelo acierta más que la media de la liga"
+              : "Sin validar en backtest: solo referencia" },
             el("span", { class: "dot", "aria-hidden": "true", style: `background:${x.side === "home" ? c1 : c2}` }),
-            el("span", {}, "⭐ ", ...x.body), el("strong", { text: pct(x.p) }))))
+            el("span", {}, x.star ? "⭐ " : null, ...x.body), el("strong", { text: pct(x.p) }))))
         : el("p", { class: "muted", text: m.low_sample ? "Sin tendencias: muestra insuficiente."
-            : "Ningún mercado con ventaja medida entre el 60 % y el 90 % en este partido." })),
+            : "Ningún mercado por equipo entre el 60 % y el 90 % en este partido." })),
     el("p", { class: "hint", text: "Número esperado de cada equipo, su línea y el % de que haya MÁS. En el centro, el total del partido." }),
     ...Object.keys(statNames(m)).filter((k) => !HALF_STATS.includes(k) || m.stats[k])
       .map((k) => marketCard(m, k, [c1, c2])),

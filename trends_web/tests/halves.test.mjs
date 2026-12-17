@@ -1,4 +1,5 @@
-// Mitades en la web (17-dic): píldora "marca en la 1ª parte" solo con ventaja medida; las fichas sin
+// Mitades en la web (17-dic): píldora "marca en la 1ª parte" (con ⭐ solo si hay ventaja medida; sin
+// ella sale igual, criterio del 17-dic); las fichas sin
 // mitades (Europa, copas, femenino) no pintan esas tarjetas. node --test trends_web/tests/halves.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -20,11 +21,25 @@ const ficha = (htLabel) => ({ home: "Ciudad A", away: "Ciudad B", group: "men", 
   ht_goals: { available: true, blocks: { home: blk(htLabel, [[0.5, 0.66, 0.6], [1.5, 0.3, 0.3]]),
                                          away: blk("solo referencia", [[0.5, 0.7, 0.6]]) } } } });
 
-test("mitad con ventaja medida: «marca en la 1ª parte»; sin ventaja, nada", () => {
+test("mitad: «marca en la 1ª parte»; con ventaja medida lleva ⭐, sin ella sale igual sin ⭐", () => {
   const p = api.matchPills(ficha("ventaja medida"));
-  assert.equal(p.length, 1);
-  assert.equal(flat(p[0].body), "Ciudad A marca en la 1ª parte");
-  assert.equal(api.matchPills(ficha("solo referencia")).length, 0);
+  assert.equal(p.length, 2);                               // el visitante (solo referencia) también sale
+  assert.deepEqual(p.map((x) => [x.side, x.star]), [["away", false], ["home", true]]);
+  assert.equal(flat(p[1].body), "Ciudad A marca en la 1ª parte");
+  const ref = api.matchPills(ficha("solo referencia"));
+  assert.equal(ref.length, 2);
+  assert.ok(ref.every((x) => !x.star));
+});
+
+test("total de mitades sin ⭐ (ningún mercado validado): las píldoras por equipo salen igual", () => {
+  const m = { home: "Ciudad A", away: "Ciudad B", group: "men", stats: {
+    h2_goals: { available: true, blocks: { home: blk("solo referencia", [[0.5, 0.75], [1.5, 0.4]]),
+                                           away: blk("solo referencia", [[0.5, 0.95]]),
+                                           total: blk("solo referencia", [[1.5, 0.7]]) } } } };
+  const p = api.matchPills(m);
+  assert.equal(p.length, 1);                               // el total nunca da píldora; 95 % se pasa del 90
+  assert.equal(flat(p[0].body), "Ciudad A marca en la 2ª parte");
+  assert.equal(p[0].star, false);
 });
 
 test("las tarjetas de mitades solo salen si la ficha las trae", () => {
