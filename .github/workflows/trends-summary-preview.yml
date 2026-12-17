@@ -1,0 +1,57 @@
+# Vista previa SIN ENVIAR del resumen diario de Tendencias en Telegram (17-dic-2026): llama a
+# /send-trends-summary?preview=true (no envía nada, no marca el día como enviado, 0 escrituras) y
+# devuelve el resumen con el criterio actual y con el nuevo (ALL_MARKETS_LIVE: todos los mercados, ⭐
+# solo como marca). Lee solo las fichas del día (decenas de documentos). Log: solo recuentos. Los
+# textos (con nombres de jugadores) salen en un artefacto cifrado con la clave pública que se pasa
+# (RSA OAEP + AES-256), retenido 1 día. Manual.
+name: trends-summary-preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey_b64:
+        description: "Clave pública RSA (PEM en base64, una línea)"
+        required: true
+      dia:
+        description: "Día de Madrid AAAA-MM-DD (vacío = hoy)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Vista previa
+        env:
+          DIA: ${{ inputs.dia }}
+        run: |
+          set -euo pipefail
+          q="preview=true"
+          [ -n "$DIA" ] && q="$q&day=$DIA"
+          curl -sS --fail -X POST "${{ secrets.TELEGRAM_BOT_URL }}/send-trends-summary?$q" \
+            -H "x-cloud-token: ${{ secrets.CLOUD_RUN_TOKEN }}" --max-time 300 > "$RUNNER_TEMP/preview.json"
+          jq '{day, matches, reads_total, actual: {messages: .actual.messages, with_pills: .actual.with_pills},
+               nuevo: {messages: .nuevo.messages, with_pills: .nuevo.with_pills, star_pills: .nuevo.star_pills}}' \
+            "$RUNNER_TEMP/preview.json"
+
+      - name: Cifrar
+        env:
+          PUBKEY_B64: ${{ inputs.pubkey_b64 }}
+        run: |
+          mkdir -p enc
+          echo "$PUBKEY_B64" | base64 -d > "$RUNNER_TEMP/pub.pem"
+          openssl rand -hex 32 > "$RUNNER_TEMP/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/preview.json" \
+            -out enc/preview.json.enc -pass file:"$RUNNER_TEMP/k"
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" \
+            -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out enc/k.enc
+          shred -u "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP/k"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trends-summary-preview-enc
+          path: enc/
+          retention-days: 1
