@@ -37,8 +37,8 @@ WEB_URL = "https://tendencias-pi.pages.dev"
 MAX_LEN = 3800                          # Telegram admite 4096
 TG_LIMIT = 4096                         # el enlace final puede usar el margen (no se parte solo por él)
 TG_PILLS_MAX = 3                        # en Telegram, las 3 mejores píldoras por partido (la web enseña hasta 5)
-# Criterio nuevo del 17-dic (ver arriba). APAGADO: Telegram sigue con «solo ⭐» hasta el OK del usuario.
-ALL_MARKETS_LIVE = False
+# Criterio nuevo del 17-dic (ver arriba). ENCENDIDO el 17-dic con el OK del usuario (vista previa: 1 mensaje/día).
+ALL_MARKETS_LIVE = True
 
 
 def _all(all_markets: Optional[bool]) -> bool:

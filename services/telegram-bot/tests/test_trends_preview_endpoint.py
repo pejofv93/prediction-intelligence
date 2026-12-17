@@ -48,7 +48,7 @@ def test_vista_previa_no_envia_ni_escribe_y_trae_los_dos_criterios(bot):
     assert r.status_code == 200
     j = r.json()
     assert bot["sent"] == [] and bot["col"] == []
-    assert j["day"] == "2026-12-18" and j["matches"] == 1 and j["live"] is False
+    assert j["day"] == "2026-12-18" and j["matches"] == 1 and j["live"] is True
     assert j["reads"] == {"match_previews": 1, "match_previews_basket": 0} and j["reads_total"] == 1
     assert j["actual"]["messages"] == 1 and j["actual"]["with_pills"] == 0
     assert j["nuevo"]["with_pills"] == 1 and "Chelsea más de <b>5,5</b> córners" in j["nuevo"]["texts"][0]

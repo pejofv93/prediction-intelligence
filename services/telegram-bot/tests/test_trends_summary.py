@@ -4,6 +4,17 @@ from datetime import date, datetime, timezone
 import trends_summary as ts
 from shared import dispatch_schedule as ds
 
+import pytest
+
+# Valor real del interruptor (encendido el 17-dic). Los tests de abajo se escribieron con el criterio
+# «solo ⭐» y lo fijan apagado; los del criterio nuevo lo encienden con monkeypatch o all_markets=True.
+_LIVE_REAL = ts.ALL_MARKETS_LIVE
+
+
+@pytest.fixture(autouse=True)
+def _criterio_antiguo_por_defecto(monkeypatch):
+    monkeypatch.setattr(ts, "ALL_MARKETS_LIVE", False)
+
 UTC = timezone.utc
 
 
@@ -372,8 +383,8 @@ def test_nba_pildora_de_jugador():
 
 # ── Criterio nuevo del 17-dic (ALL_MARKETS_LIVE): todos los mercados, ⭐ solo como marca ──────────
 
-def test_interruptor_apagado_por_defecto():
-    assert ts.ALL_MARKETS_LIVE is False
+def test_interruptor_encendido():
+    assert _LIVE_REAL is True
 
 
 def test_modo_actual_sin_estrella_no_hay_pildora():
