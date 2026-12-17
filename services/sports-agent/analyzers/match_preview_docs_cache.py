@@ -10,7 +10,8 @@ Carga incremental (load):
   1. Lee la copia: match_previews_cache/{nombre} (estado) + {nombre}_{i} (trozos). 1 + n lecturas.
   2. Lee SOLO los documentos escritos desde la última copia: loaded_at >= corte (el cargador de
      Highlightly, collectors/highlightly_loader.FirestoreStore, pone loaded_at en cada escritura de
-     hl_match_players, hl_uefa_match_players y hl_team_stats). Consulta de un solo campo: índice
+     hl_match_players, hl_uefa_match_players, hl_team_stats y hlb_games; euroleague_boxscores y nba_espn
+     en eur_games y nba_games; trend_grader en trend_accuracy_log). Consulta de un solo campo: índice
      automático, sin índice compuesto. Los que cumplen el filtro de la fuente entran (o se sustituyen);
      los que ya no lo cumplen salen.
   3. Comprueba con un recuento (count(), ~1 lectura por cada 1.000 documentos) que la copia tiene los
@@ -58,14 +59,18 @@ def _fmt(dt: datetime) -> str:
 
 class Source:
     """Qué se copia: colección, filtro (lista de (campo, op, valor) con op '==' o 'in', el mismo para
-    la lectura completa y el recuento) y la reducción de cada documento a lo que usan las fichas."""
+    la lectura completa y el recuento; lista vacía = la colección entera) y la reducción de cada
+    documento a lo que usan las fichas."""
 
-    def __init__(self, name: str, coll: str, where: list, project: Callable[[dict], object]):
-        self.name, self.coll, self.where, self.project = name, coll, list(where), project
+    def __init__(self, name: str, coll: str, where: list, project: Callable[[dict], object], tag: str = ""):
+        self.name, self.coll, self.where, self.project, self.tag = name, coll, list(where), project, tag
 
     @property
     def key(self) -> str:
-        return json.dumps([VERSION, self.coll, [[f, op, v] for f, op, v in self.where]], sort_keys=True)
+        """Si cambia, recarga completa. tag: versión de la reducción (p. ej. los campos que se guardan), para
+        que añadir un campo recargue; vacío en las fuentes del 17-dic (su clave no cambia)."""
+        base = [VERSION, self.coll, [[f, op, v] for f, op, v in self.where]]
+        return json.dumps(base + ([self.tag] if self.tag else []), sort_keys=True)
 
     def keep(self, d: dict) -> bool:
         for f, op, v in self.where:
@@ -107,6 +112,8 @@ class FirestoreIO:
             for s in iter_all(src.coll, where=src.where):
                 yield s.id, (s.to_dict() or {})
         except Exception as exc:
+            if len(src.where) < 2:          # sin filtro compuesto que simplificar: el error sube
+                raise
             # Como read_seasons: si Firestore rechaza el filtro compuesto, el primero solo y se filtra aquí.
             logger.warning("docs_cache %s: filtro rechazado (%s); se lee con el primero", src.name,
                            type(exc).__name__)
@@ -132,8 +139,24 @@ class FirestoreIO:
 
 # ── Copia ──────────────────────────────────────────────────────────────────────
 
+_ENC_BUF = 1 << 16
+
+
 def encode(docs: dict) -> list[bytes]:
-    z = zlib.compress(json.dumps(docs, separators=(",", ":"), default=str).encode(), 6)
+    """JSON comprimido, troceado. El JSON se genera y comprime por partes (iterencode + compressobj): en
+    memoria nunca está el texto entero, solo el comprimido (mismo formato que zlib.compress del JSON)."""
+    co = zlib.compressobj(6)
+    out, buf, size = [], [], 0
+    for piece in json.JSONEncoder(separators=(",", ":"), default=str).iterencode(docs):
+        buf.append(piece)
+        size += len(piece)
+        if size >= _ENC_BUF:
+            out.append(co.compress("".join(buf).encode()))
+            buf, size = [], 0
+    out.append(co.compress("".join(buf).encode()))
+    out.append(co.flush())
+    z = b"".join(out)
+    del out
     return [z[k:k + CHUNK_BYTES] for k in range(0, len(z), CHUNK_BYTES)] or [b""]
 
 
@@ -141,7 +164,10 @@ def decode(chunks: list[dict], build: str) -> Optional[dict]:
     """Une los trozos; None si alguno falta o es de otra copia (escritura a medias)."""
     if any(c.get("build") != build or c.get("z") is None for c in chunks):
         return None
-    return json.loads(zlib.decompress(b"".join(bytes(c["z"]) for c in chunks)).decode())
+    raw = zlib.decompress(b"".join(bytes(c["z"]) for c in chunks))
+    txt = raw.decode()
+    del raw                          # el texto y los bytes no a la vez mientras se construyen los dicts
+    return json.loads(txt)
 
 
 def load(src: Source, now: datetime, save: bool = False, io=None) -> tuple[dict, dict]:

@@ -317,7 +317,8 @@ def needs_listing(state: Optional[dict], now: datetime) -> bool:
 
 # Colecciones que las fichas copian en match_previews_cache (analyzers/match_preview_docs_cache): cada
 # escritura lleva loaded_at para que la copia lea solo lo nuevo (17-dic, cuota gratis de Firestore).
-STAMPED = (TEAM_STATS, PLAYERS, UEFA_PLAYERS)
+# hlb_games (ACB, collectors/highlightly_basket) también: historial y calendario de las fichas de baloncesto.
+STAMPED = (TEAM_STATS, PLAYERS, UEFA_PLAYERS, "hlb_games")
 
 
 def _stamped(coll: str, docs: dict) -> dict:

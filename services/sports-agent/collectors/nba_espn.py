@@ -253,11 +253,15 @@ def _write(season: str, docs: dict[str, dict], state: dict) -> int:
     new_hashes = {d: doc_hash(doc) for d, doc in docs.items()}
     changed = [d for d, h in new_hashes.items() if old.get(d) != h]
     now = datetime.now(timezone.utc).isoformat()
+    # loaded_at: la copia incremental de las fichas de baloncesto (basket_preview_live._read_games) lee
+    # solo lo escrito desde la pasada anterior (17-dic, cuota gratis de Firestore).
+    from analyzers.match_preview_docs_cache import STAMP, stamp_now
+    at = stamp_now()
     client = get_client()
     for i in range(0, len(changed), 400):
         batch = client.batch()
         for doc_id in changed[i:i + 400]:
-            batch.set(col("nba_games").document(doc_id), {**docs[doc_id], "fetched_at": now})
+            batch.set(col("nba_games").document(doc_id), {**docs[doc_id], "fetched_at": now, STAMP: at})
         batch.commit()
     col("nba_games_state").document(season).set({
         "hashes": {**old, **new_hashes}, "days_done": sorted(state.get("days_done", [])),

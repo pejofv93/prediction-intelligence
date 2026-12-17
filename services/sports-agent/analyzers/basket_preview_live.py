@@ -188,12 +188,43 @@ def _fetch_feed(season: str) -> list[dict]:
     return _fetch_eur_season_games(season)
 
 
-def _read_games(seasons: list[str], coll: str = "eur_games") -> list[dict]:
-    from shared.firestore_client import iter_all
-    out = []
-    for s in seasons:
-        out += [d.to_dict() or {} for d in iter_all(coll, where=("season", "==", s))]
+# Campos del historial que usan games_from_docs (modelo) y fixtures_from_hlb (calendario de la ACB).
+GAME_FIELDS = ("match_id", "season", "date", "kickoff_utc", "finished", "home_code", "away_code", "home_team",
+               "away_team", "ot_periods", "phase", "round", "season_type")
+
+
+def project_game(d: dict) -> dict:
+    """Doc de eur_games / nba_games / hlb_games → lo que usan las fichas: GAME_FIELDS y, de home/away,
+    solo las cuatro estadísticas y las posesiones (fuera raw_stats, tiros, rebotes por tipo…). Un campo
+    que el doc no trae sigue sin estar (games_from_docs descarta el partido igual que antes)."""
+    out = {f: d[f] for f in GAME_FIELDS if f in d}
+    for side in ("home", "away"):
+        blk = d.get(side)
+        if isinstance(blk, dict):
+            out[side] = {k: blk[k] for k in (*bp.STATS, "poss_est") if k in blk}
+        elif side in d:
+            out[side] = blk
     return out
+
+
+def games_source(coll: str, seasons: list[str]):
+    """Copia incremental (match_preview_docs_cache) del historial de una liga, temporadas `seasons`.
+    Los cargadores ponen loaded_at en cada escritura (euroleague_boxscores, nba_espn y, para hlb_games,
+    highlightly_loader.FirestoreStore)."""
+    from analyzers import match_preview_docs_cache as dc
+    return dc.Source(coll, coll, [("season", "in", list(seasons))], project_game,
+                     tag=",".join((*GAME_FIELDS, *bp.STATS, "poss_est")))
+
+
+def _read_games(seasons: list[str], coll: str = "eur_games", now: Optional[datetime] = None,
+                save: bool = False) -> list[dict]:
+    """Historial de la liga por la copia incremental (17-dic, cuota gratis de Firestore: antes se leían
+    en cada pasada todos los partidos de las dos temporadas, ~5.400 documentos al día entre las tres
+    ligas; ahora la copia + solo los cargados desde la pasada anterior + un recuento). save: guardar la
+    copia nueva (no en dry-run). Orden por id de documento, como la lectura de antes."""
+    from analyzers import match_preview_docs_cache as dc
+    docs, _ = dc.load(games_source(coll, seasons), now or datetime.now(timezone.utc), save=save)
+    return [docs.pop(k) for k in sorted(docs)]
 
 
 def preview_content(fx: dict, pred: dict, labels_source: str) -> dict:
@@ -242,7 +273,8 @@ async def run_basket_previews(dry_run: bool = True, now: Optional[datetime] = No
         from collectors.highlightly_basket import current_season, season_code as acb_code
         season = acb_code(current_season(now.date()))
         if feed is None:
-            feed = await asyncio.to_thread(_read_games, [bp.prev_season(season), season], HISTORY_COLL[league])
+            feed = await asyncio.to_thread(_read_games, [bp.prev_season(season), season], HISTORY_COLL[league],
+                                           now, not dry_run)
             docs = feed if docs is None else docs
         if not feed:
             summary.update(ok=False, errors=["hlb_games vacío: sin calendario de la ACB"])
@@ -265,7 +297,8 @@ async def run_basket_previews(dry_run: bool = True, now: Optional[datetime] = No
     to_write: dict[str, dict] = {}
     if fxs:
         if docs is None:
-            docs = await asyncio.to_thread(_read_games, [bp.prev_season(season), season], HISTORY_COLL[league])
+            docs = await asyncio.to_thread(_read_games, [bp.prev_season(season), season], HISTORY_COLL[league],
+                                           now, not dry_run)
         today = now.date().isoformat()
         games = [g for g in bp.games_from_docs(docs, league) if g["date"] < today]
         if league == "NBA":
