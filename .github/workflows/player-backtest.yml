@@ -4,6 +4,10 @@
 # Por defecto no escribe; con confirmar=ESCRIBIR guarda SOLO match_preview_metrics/pp-v1_backtest.
 # Log: solo agregados (recuentos, Brier, IC95 y n por mercado, liga y temporada), sin jugadores,
 # equipos ni partidos (términos de Highlightly).
+# 17-dic: mercados nuevos (marca o asiste, tarjeta, faltas cometidas/recibidas, paradas del portero).
+#   modo=backtest lee hl_match_players entero (~9.800 lecturas) y evalúa todos; modo=cobertura solo mide
+#   si los campos nuevos tienen dato (temporadas de cobertura_temporadas, ~1.300 lecturas con 2627).
+#   mercados=nuevos (por defecto) con ESCRIBIR añade solo los nuevos al doc sin tocar las ⭐ de siempre.
 name: player-backtest
 
 on:
@@ -12,6 +16,15 @@ on:
       confirmar:
         description: "ESCRIBIR = guardar líneas, métricas y etiquetas (vacío = solo leer)"
         default: ""
+      modo:
+        description: "backtest (lee todo) o cobertura (solo recuento de campos nuevos, nunca escribe)"
+        default: "backtest"
+      mercados:
+        description: "Con ESCRIBIR: nuevos (solo añade los mercados nuevos) o todos (reescribe el doc)"
+        default: "nuevos"
+      cobertura_temporadas:
+        description: "Temporadas del modo cobertura, separadas por comas (2627 = la actual)"
+        default: "2627"
 
 permissions:
   contents: read
@@ -41,4 +54,7 @@ jobs:
           FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
           PYTHONIOENCODING: utf-8
           CONFIRMAR: ${{ inputs.confirmar }}
+          MODO: ${{ inputs.modo }}
+          MERCADOS: ${{ inputs.mercados }}
+          COBERTURA_TEMPORADAS: ${{ inputs.cobertura_temporadas }}
         run: python scripts/ops/player_backtest.py

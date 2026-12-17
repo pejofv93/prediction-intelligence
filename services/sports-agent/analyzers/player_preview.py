@@ -24,6 +24,12 @@ historial) y la media por partido de su posición en la liga (titulares).
 Remates fuera = totales − a puerta (la misma definición en todos los partidos; el campo propio de
 Highlightly solo está en los docs con fields_version 2). Asistencias: solo docs con fields_version 2.
 
+Mercados nuevos (17-dic-2026, NEW_MARKETS, interruptor NEW_MARKETS_LIVE apagado): marca o asiste
+(goles + asistencias, línea 0,5 = P(gol o asistencia ≥ 1)), recibe tarjeta (amarillas + rojas), faltas
+cometidas y recibidas, y paradas del portero (solo porteros: gk_candidates, misma regla de «juega»;
+referencia de posición = porteros titulares de la liga). Mismo modelo y misma regla de ⭐. El backtest
+mide antes la cobertura de los campos (data_coverage) y deja fuera los que no llegan a COVERAGE_MIN.
+
 Europa y copas (9-dic-2026, decisión del usuario: SOLO referencia, sin ⭐ ni píldora de jugador):
 ref_players. Cada equipo con su liga (la de su último partido de liga en el historial, por id de
 Highlightly) y el rival con la suya: el factor del rival es lo que concede en SU liga frente a la media
@@ -39,16 +45,40 @@ MODEL_VERSION = "pp-v1"
 METRICS_DOC = "pp-v1_backtest"
 
 # mercado → (estadística, líneas fijas)
-MARKETS: dict[str, tuple[str, tuple[float, ...]]] = {
+BASE_MARKETS: dict[str, tuple[str, tuple[float, ...]]] = {
     "shots_player": ("shots", (0.5, 1.5, 2.5, 3.5)),
     "sot_player": ("sot", (0.5, 1.5, 2.5)),
     "off_player": ("off", (0.5, 1.5, 2.5)),
     "goals_player": ("goals", (0.5, 1.5)),
     "assists_player": ("assists", (0.5,)),
 }
-STATS = ("shots", "sot", "off", "goals", "assists")
-STAT_NAMES = {"shots": "Remates", "sot": "A puerta", "off": "Fuera", "goals": "Goles", "assists": "Asistencias"}
-POSITIONS = ("Defender", "Midfielder", "Forward")      # porteros fuera
+BASE_STATS = ("shots", "sot", "off", "goals", "assists")
+# Mercados nuevos (17-dic-2026, punto 5 del usuario): marca o asiste (goles + asistencias ≥ 1; solo
+# docs con fields_version 2, como las asistencias), recibe tarjeta (amarillas + rojas: cardsSecondYellow
+# no se guarda porque copia cardsYellow), faltas cometidas y recibidas (fouledOthers / fouledByOthers) y
+# paradas del portero (goalsSaved; solo porteros, y solo si el backtest mide cobertura ≥ 90 %).
+# Todos con el mismo modelo (ritmo por 90 encogido hacia su posición × minutos × rival × casa/fuera).
+# NEW_MARKETS_LIVE apagado: las fichas siguen con BASE_MARKETS hasta que la web y Telegram los sepan
+# enseñar y el usuario vea el backtest; el backtest los evalúa siempre (ALL_MARKETS).
+NEW_MARKETS: dict[str, tuple[str, tuple[float, ...]]] = {
+    "ga_player": ("ga", (0.5,)),
+    "cards_player": ("cards", (0.5,)),
+    "fouls_c_player": ("fouls_c", (0.5, 1.5, 2.5)),
+    "fouls_d_player": ("fouls_d", (0.5, 1.5, 2.5)),
+    "saves_player": ("saves", (1.5, 2.5, 3.5, 4.5)),
+}
+NEW_STATS = ("ga", "cards", "fouls_c", "fouls_d", "saves")
+NEW_MARKETS_LIVE = False
+ALL_MARKETS = {**BASE_MARKETS, **NEW_MARKETS}
+ALL_STATS = BASE_STATS + NEW_STATS
+MARKETS = ALL_MARKETS if NEW_MARKETS_LIVE else BASE_MARKETS
+STATS = ALL_STATS if NEW_MARKETS_LIVE else BASE_STATS
+STAT_NAMES = {"shots": "Remates", "sot": "A puerta", "off": "Fuera", "goals": "Goles", "assists": "Asistencias",
+              "ga": "Marca o asiste", "cards": "Tarjeta", "fouls_c": "Faltas cometidas",
+              "fouls_d": "Faltas recibidas", "saves": "Paradas"}
+POSITIONS = ("Defender", "Midfielder", "Forward")      # porteros fuera (salvo paradas)
+GK = "Goalkeeper"
+GK_STATS = ("saves",)                                   # solo porteros; los de campo no las llevan
 PLAYS_LAST_N, PLAYS_MIN_STARTS = 3, 2
 MIN_LAST = 5
 MIN_APPS = 5
@@ -65,15 +95,29 @@ def prev_season(s: str) -> str:
     return f"{a:02d}{a + 1:02d}"
 
 
-def row_stats(p: dict, fields_version: int) -> dict:
-    """Fila de jugador de hl_match_players → {estadística: valor o None si no hay dato}."""
+def row_stats(p: dict, fields_version: int, stats: tuple = None) -> dict:
+    """Fila de jugador de hl_match_players → {estadística: valor o None si no hay dato}, solo las de
+    `stats` (None = STATS)."""
+    stats = STATS if stats is None else stats
     shots, sot = int(p.get("shots_total") or 0), int(p.get("shots_on_target") or 0)
-    return {"shots": shots, "sot": sot, "off": max(shots - sot, 0), "goals": int(p.get("goals") or 0),
-            "assists": int(p.get("assists") or 0) if fields_version >= 2 and "assists" in p else None}
+    goals = int(p.get("goals") or 0)
+    assists = int(p.get("assists") or 0) if fields_version >= 2 and "assists" in p else None
+    out = {"shots": shots, "sot": sot, "off": max(shots - sot, 0), "goals": goals, "assists": assists}
+    if any(s in NEW_STATS for s in stats):
+        out.update({
+            "ga": None if assists is None else goals + assists,
+            "cards": int(p.get("yellows") or 0) + int(p.get("reds") or 0) if "yellows" in p else None,
+            "fouls_c": int(p.get("fouls_committed") or 0) if "fouls_committed" in p else None,
+            "fouls_d": int(p.get("fouls_drawn") or 0) if "fouls_drawn" in p else None,
+            "saves": int(p.get("saves") or 0) if "saves" in p else None,
+        })
+    return {s: out[s] for s in stats}
 
 
-def games_from_docs(docs: Iterable[dict]) -> list[dict]:
-    """Docs de hl_match_players → partidos ordenados por fecha con lo que usa el modelo."""
+def games_from_docs(docs: Iterable[dict], stats: tuple = None) -> list[dict]:
+    """Docs de hl_match_players → partidos ordenados por fecha con lo que usa el modelo (las
+    estadísticas de `stats`; None = STATS)."""
+    stats = STATS if stats is None else stats
     out = []
     for d in docs:
         teams = d.get("teams") or []
@@ -88,13 +132,13 @@ def games_from_docs(docs: Iterable[dict]) -> list[dict]:
                     continue
                 players.append({"pid": p["player_id"], "name": p.get("name"), "pos": p.get("position"),
                                 "start": not p.get("is_substitute"), "min": min(int(p["minutes"]), 120),
-                                "st": row_stats(p, fv)})
+                                "st": row_stats(p, fv, stats)})
             sides[t.get("side")] = {"team_id": t.get("team_id"), "team": t.get("team"), "players": players}
         if set(sides) != {"home", "away"}:
             continue
         for side, opp in (("home", "away"), ("away", "home")):
             tot = {}
-            for s in STATS:
+            for s in stats:
                 vals = [p["st"][s] for p in sides[side]["players"]]
                 tot[s] = None if any(v is None for v in vals) else sum(vals)
             sides[side]["tot"] = tot
@@ -114,32 +158,37 @@ def poisson_over(lam: float, line: float) -> float:
     return max(0.0, min(1.0, 1.0 - cdf))
 
 
-def _acc():
-    return {s: 0.0 for s in STATS}
+def _acc(stats: tuple = None):
+    return {s: 0.0 for s in (STATS if stats is None else stats)}
 
 
 class History:
-    """Acumulados walk-forward por temporada. update(g) después de predecir el día de g."""
+    """Acumulados walk-forward por temporada. update(g) después de predecir el día de g.
+    stats: estadísticas que lleva (None = STATS; el backtest de los mercados nuevos pasa ALL_STATS y
+    los partidos tienen que traerlas: games_from_docs(docs, stats))."""
 
-    def __init__(self):
-        self.player = defaultdict(lambda: defaultdict(lambda: {"n": 0, "min": 0.0, "sum": _acc(), "n_ok": _acc()}))
+    def __init__(self, stats: tuple = None):
+        self.stats = STATS if stats is None else tuple(stats)
+        _acc_ = lambda: _acc(self.stats)  # noqa: E731
+        self.player = defaultdict(lambda: defaultdict(lambda: {"n": 0, "min": 0.0, "sum": _acc_(), "n_ok": _acc_()}))
         self.player_last = defaultdict(lambda: deque(maxlen=MIN_LAST))    # (fecha, minutos, equipo)
         self.player_pos = {}
         self.team_last = defaultdict(lambda: deque(maxlen=PLAYS_LAST_N))  # {pid: titular}
         self.team_last_dates = defaultdict(lambda: deque(maxlen=PLAYS_LAST_N))   # fechas de team_last
         self.team_last_date = {}
         self.team_div = {}                                                   # liga del último partido
-        self.conc = defaultdict(lambda: defaultdict(lambda: {"n": _acc(), "sum": _acc()}))  # equipo→temp
-        self.league = defaultdict(lambda: {"n": _acc(), "sum": _acc(), "home": _acc(), "nh": _acc(),
-                                           "away": _acc(), "na": _acc()})                    # (div, temp)
-        self.pos = defaultdict(lambda: {"min": _acc(), "sum": _acc(), "apps": _acc()})       # (div, temp, pos)
+        self.conc = defaultdict(lambda: defaultdict(lambda: {"n": _acc_(), "sum": _acc_()}))  # equipo→temp
+        self.league = defaultdict(lambda: {"n": _acc_(), "sum": _acc_(), "home": _acc_(), "nh": _acc_(),
+                                           "away": _acc_(), "na": _acc_()})                    # (div, temp)
+        self.pos = defaultdict(lambda: {"min": _acc_(), "sum": _acc_(), "apps": _acc_()})       # (div, temp, pos)
+        self._gk = any(s in GK_STATS for s in self.stats)
 
     def update(self, g: dict) -> None:
         key = (g["div"], g["season"])
         for side, opp in (("home", "away"), ("away", "home")):
             t, o = g[side], g[opp]
             lg = self.league[key]
-            for s in STATS:
+            for s in self.stats:
                 v = t["tot"][s]
                 if v is None:
                     continue
@@ -158,16 +207,16 @@ class History:
                 acc = self.player[p["pid"]][g["season"]]
                 acc["n"] += 1
                 acc["min"] += p["min"]
-                for s in STATS:
+                for s in self.stats:
                     if p["st"][s] is not None:
                         acc["sum"][s] += p["st"][s]
                         acc["n_ok"][s] += 1
                 self.player_last[p["pid"]].append((g["date"], p["min"], t["team_id"]))
                 if p["pos"]:
                     self.player_pos[p["pid"]] = p["pos"]
-                if p["start"] and p["pos"] in POSITIONS:
+                if p["start"] and (p["pos"] in POSITIONS or (self._gk and p["pos"] == GK)):
                     pa = self.pos[(g["div"], g["season"], p["pos"])]
-                    for s in STATS:
+                    for s in self.stats:
                         if p["st"][s] is not None:
                             pa["sum"][s] += p["st"][s]
                             pa["min"][s] += p["min"]
@@ -199,6 +248,16 @@ class History:
         return sorted(pid for pid in pids if self.player_pos.get(pid) in POSITIONS and self.plays(team_id, pid)
                       and self.same_team(pid, team_id))
 
+    def gk_candidates(self, team_id) -> list:
+        """Porteros con la misma regla de «juega» (titular en 2 de los 3 últimos y jugó en el último) y
+        mismo equipo. Solo si el historial lleva paradas (si no, lista vacía)."""
+        if not self._gk:
+            return []
+        last = list(self.team_last.get(team_id) or [])
+        pids = {pid for m in last for pid in m}
+        return sorted(pid for pid in pids if self.player_pos.get(pid) == GK and self.plays(team_id, pid)
+                      and self.same_team(pid, team_id))
+
     def _two(self, d: dict, season: str):
         return [d[s] for s in (season, prev_season(season)) if s in d]
 
@@ -208,7 +267,8 @@ class History:
         opp_div: liga del rival si es otra (Europa, copas): su factor se mide frente a la media de SU
         liga. None = la misma liga (fichas de liga y backtest, sin cambios)."""
         pos = self.player_pos.get(pid)
-        if pos not in POSITIONS:
+        is_gk = pos == GK and self._gk
+        if pos not in POSITIONS and not is_gk:
             return None
         accs = self._two(self.player[pid], season)
         n_apps = sum(a["n"] for a in accs)
@@ -224,7 +284,9 @@ class History:
             self.league[(opp_div, s)] for s in (season, prev_season(season)) if (opp_div, s) in self.league]
         out = {"low_sample": n_apps < MIN_APPS, "n_apps": n_apps, "exp_min": round(exp_min, 1),
                "last_date": last[-1][0], "pos": pos, "stats": {}}
-        for s in STATS:
+        for s in self.stats:
+            if (s in GK_STATS) != is_gk:      # paradas solo para porteros; el resto solo de campo
+                continue
             n_ok = sum(a["n_ok"][s] for a in accs)
             ln = sum(l["n"][s] for l in lgs)
             pmin = sum(p["min"][s] for p in poss)
@@ -353,12 +415,71 @@ def ref_players(hist: History, names: dict, season: str, home_id, away_id, date_
     return out if (out["home"] or out["away"]) else None
 
 
-def backtest_rows(games: list[dict]) -> tuple[list[tuple], list[tuple], dict]:
+# ── Cobertura de los campos de los mercados nuevos (sin leer nada más: los mismos docs) ──────────
+# El colector guarda 0 cuando Highlightly no manda el campo, así que «falta» no se ve directamente:
+#   paradas: lado con portero cuyo total de paradas es 0 cuando el rival tuvo remates a puerta que no
+#            acabaron en gol (paradas derivadas = a puerta del rival − goles del rival ≥ 1) → sin dato;
+#   faltas:  lado con 0 faltas cometidas (o recibidas) en el partido → sin dato (no pasa en un partido
+#            real); además, faltas cometidas de un equipo frente a recibidas del otro (±2).
+# Un mercado solo se evalúa si su cobertura llega a COVERAGE_MIN.
+COVERAGE_MIN = 0.90
+
+
+def data_coverage(docs: Iterable[dict]) -> dict:
+    """Recuentos y cobertura por mercado nuevo: {"lados", "saves": {...}, "fouls_c": {...},
+    "fouls_d": {...}, "cards": {...}, "ok": {mercado: bool}}. Puro."""
+    c = defaultdict(int)
+    cards_sum = 0
+    for d in docs:
+        teams = d.get("teams") or []
+        if len(teams) != 2:
+            continue
+        played = [[p for p in (t.get("players") or []) if int(p.get("minutes") or 0) > 0] for t in teams]
+        tot = [{k: sum(int(p.get(k) or 0) for p in ps) for k in
+                ("shots_on_target", "goals", "saves", "fouls_committed", "fouls_drawn", "yellows", "reds")}
+               for ps in played]
+        for i in (0, 1):
+            j = 1 - i
+            c["lados"] += 1
+            if any(p.get("position") == GK for p in played[i]):
+                c["saves_con_portero"] += 1
+                derived = max(0, tot[j]["shots_on_target"] - tot[j]["goals"])
+                if not (tot[i]["saves"] == 0 and derived >= 1):
+                    c["saves_con_dato"] += 1
+                if abs(tot[i]["saves"] - derived) <= 1:
+                    c["saves_concuerda_1"] += 1
+            c["fouls_c_con_dato"] += tot[i]["fouls_committed"] > 0
+            c["fouls_d_con_dato"] += tot[i]["fouls_drawn"] > 0
+            c["fouls_cruce_2"] += abs(tot[i]["fouls_committed"] - tot[j]["fouls_drawn"]) <= 2
+            cards = tot[i]["yellows"] + tot[i]["reds"]
+            cards_sum += cards
+            c["cards_cero"] += cards == 0
+    n = c["lados"]
+
+    def fr(k):
+        return round(c[k] / n, 4) if n else 0.0
+    out = {"lados": n,
+           "saves": {"con_portero": fr("saves_con_portero"), "con_dato": fr("saves_con_dato"),
+                     "concuerda_1": fr("saves_concuerda_1")},
+           "fouls_c": {"con_dato": fr("fouls_c_con_dato"), "cruce_2": fr("fouls_cruce_2")},
+           "fouls_d": {"con_dato": fr("fouls_d_con_dato"), "cruce_2": fr("fouls_cruce_2")},
+           "cards": {"media_por_equipo": round(cards_sum / n, 3) if n else 0.0, "cero": fr("cards_cero")}}
+    out["ok"] = {"saves_player": n > 0 and out["saves"]["con_dato"] >= COVERAGE_MIN,
+                 "fouls_c_player": n > 0 and out["fouls_c"]["con_dato"] >= COVERAGE_MIN,
+                 "fouls_d_player": n > 0 and out["fouls_d"]["con_dato"] >= COVERAGE_MIN,
+                 "cards_player": n > 0, "ga_player": n > 0}
+    return out
+
+
+def backtest_rows(games: list[dict], markets: Optional[dict] = None) -> tuple[list[tuple], list[tuple], dict]:
     """Walk-forward por día. Filas (temporada, liga, mercado, línea, y, p_ref, p_modelo, partido):
     frente a la media del jugador y frente a la de su posición. Solo jugadores que cumplían la regla
     de «juega» antes del partido Y jugaron (si no juega, la apuesta se anula), sin muestra
-    insuficiente, en EVAL_SEASONS."""
-    hist = History()
+    insuficiente, en EVAL_SEASONS.
+    markets: None = MARKETS; con ALL_MARKETS los partidos tienen que venir de
+    games_from_docs(docs, ALL_STATS). Con paradas entran también los porteros (recuentos aparte)."""
+    markets = MARKETS if markets is None else markets
+    hist = History(stats=tuple(dict.fromkeys(st for st, _ in markets.values())))
     rows_player, rows_pos = [], []
     counts = defaultdict(int)
     by_day = defaultdict(list)
@@ -372,23 +493,25 @@ def backtest_rows(games: list[dict]) -> tuple[list[tuple], list[tuple], dict]:
             for side, opp in (("home", "away"), ("away", "home")):
                 t, o = g[side], g[opp]
                 played = {p["pid"]: p for p in t["players"]}
-                for pid in hist.candidates(t["team_id"]):
-                    counts["candidatos"] += 1
+                gks = hist.gk_candidates(t["team_id"])
+                for pid in hist.candidates(t["team_id"]) + gks:
+                    pre = "porteros: " if pid in gks else ""
+                    counts[pre + "candidatos"] += 1
                     if pid not in played:
-                        counts["no jugó (anulada)"] += 1
+                        counts[pre + "no jugó (anulada)"] += 1
                         continue
                     pred = hist.predict(g["div"], g["season"], side, t["team_id"], o["team_id"], pid)
                     if pred is None:
-                        counts["sin historial"] += 1
+                        counts[pre + "sin historial"] += 1
                         continue
                     if pred["low_sample"]:
-                        counts["muestra insuficiente"] += 1
+                        counts[pre + "muestra insuficiente"] += 1
                         continue
-                    counts["evaluados"] += 1
+                    counts[pre + "evaluados"] += 1
                     actual = played[pid]["st"]
-                    for mk, (s, lines) in MARKETS.items():
+                    for mk, (s, lines) in markets.items():
                         sp = pred["stats"].get(s)
-                        if sp is None or actual[s] is None:
+                        if sp is None or actual.get(s) is None:
                             continue
                         for ln in lines:
                             y = int(actual[s] > ln)
