@@ -1,0 +1,39 @@
+# Backtest de la penalización por posición en la tabla (value_bet_engine 5g-i, TABLE_POSITION_LIVE).
+# SOLO LECTURA y SIN Firestore: no usa GCP_SA_KEY ni ninguna credencial (0 lecturas de Firestore; si algo del
+# motor intentase leer, el script revienta). Solo descarga 72 CSV públicos de football-data.co.uk
+# (8 ligas × 2018/19-2026/27). Imprime solo agregados (nada de equipos ni partidos). Manual, sin cron.
+name: sports-table-position-backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      cuota:
+        description: "Cuota de apertura de la apuesta: media (AvgH/D/A) o maxima (MaxH/D/A)"
+        required: false
+        default: "media"
+        type: choice
+        options: ["media", "maxima"]
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r services/sports-agent/requirements.txt
+
+      - name: Con y sin penalización por tabla (solo lectura, sin Firestore)
+        env:
+          GOOGLE_CLOUD_PROJECT: sin-firestore
+          CUOTA: ${{ inputs.cuota }}
+          PYTHONIOENCODING: utf-8
+        run: python scripts/ops/table_position_backtest.py

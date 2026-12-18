@@ -141,11 +141,9 @@ class Replica:
         return out
 
 
-def replica_probs(st: dict) -> dict | None:
-    """Probabilidades (Poisson) y confianza de cada lado, como v1. None sin datos para Poisson."""
-    if len(st["raw_h"]) < MIN_FIT or len(st["raw_a"]) < MIN_FIT:
-        return None
-    pp = predict(st["home"], st["away"], fit_nelder_mead(st["raw_h"] + st["raw_a"]))
+def ensemble_signals(st: dict, p_home: float, p_away: float) -> dict:
+    """Señales del ensemble de v1 para cada lado (Poisson, forma, ELO, h2h), recortadas a [0, 1]:
+    {"home": [...], "away": [...]}. La confianza de v1 es 1 − desviación de estas señales."""
     elo_p = 1 / (1 + 10 ** ((st["elo_a"] - (st["elo_h"] + HA)) / 400))
     elo_suff = not (abs(st["elo_h"] - ELO0) < 1 and abs(st["elo_a"] - ELO0) < 1)
     fh = form_score([res_of(x, st["home"]) for x in st["raw_h"]][:10])
@@ -154,8 +152,8 @@ def replica_probs(st: dict) -> dict | None:
     if st["meet"]:
         h2h = sum(1 if res_of(x, st["home"]) == "W" else -1 if res_of(x, st["home"]) == "L" else 0
                   for x in st["meet"]) / len(st["meet"])
-    conf = {}
-    for side, p, form in (("home", pp[0], fh), ("away", pp[2], fa)):
+    out = {}
+    for side, p, form in (("home", p_home, fh), ("away", p_away, fa)):
         sig = [p]
         if form != 0.0:
             sig.append(0.5 + 0.6 * (form / 100 - 0.5))
@@ -163,6 +161,15 @@ def replica_probs(st: dict) -> dict | None:
             sig.append(elo_p if side == "home" else 1 - elo_p)
         if h2h is not None:
             sig.append((h2h + 1) / 2 if side == "home" else 1 - (h2h + 1) / 2)
-        sig = [max(0.0, min(1.0, s)) for s in sig]
-        conf[side] = max(0.0, 1 - float(np.std(sig)))
+        out[side] = [max(0.0, min(1.0, s)) for s in sig]
+    return out
+
+
+def replica_probs(st: dict) -> dict | None:
+    """Probabilidades (Poisson) y confianza de cada lado, como v1. None sin datos para Poisson."""
+    if len(st["raw_h"]) < MIN_FIT or len(st["raw_a"]) < MIN_FIT:
+        return None
+    pp = predict(st["home"], st["away"], fit_nelder_mead(st["raw_h"] + st["raw_a"]))
+    sig = ensemble_signals(st, pp[0], pp[2])
+    conf = {side: max(0.0, 1 - float(np.std(sig[side]))) for side in ("home", "away")}
     return {"p": {"home": pp[0], "draw": pp[1], "away": pp[2]}, "conf": conf}
