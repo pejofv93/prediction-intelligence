@@ -51,6 +51,10 @@ TASKS: dict[str, Task] = {
     "learning-engine":      Task("learning-engine.yml",       "0 2 * * *", 180),
     "match-previews":       Task("sports-match-previews.yml", "0 2,16 * * *", 120, SCHEDULED),
     "eur-tennis-daily":     Task("sports-eur-tennis-daily.yml", "30 6 * * *", 120),  # Euroliga + tenis (fase 2)
+    # Jugadores de la ACB (18-dic-2026): recarga y mantenimiento desde allsportsapi2 con lo que sobra
+    # de la cuota de FOOTBALL_RAPID_API_KEY, DESPUÉS de las dos recogidas de Europa (17:30 y 05:30) y
+    # antes del reinicio (~07:58). El script solo pide entre 06:40 y 07:50: no más de 40 min de retraso.
+    "acb-players-load":     Task("acb-players-load.yml",      "50 6 * * *", 40, SCHEDULED),
     # ── Informes ───────────────────────────────────────────────────────────────────
     "daily-report":         Task("daily-report.yml",          "0 7 * * *", 180),
     "trends-summary":       Task("trends-daily-summary.yml",  "0 8 * * *", 120),   # fichas del día por Telegram

@@ -66,6 +66,16 @@ def test_frecuencias_acordadas():
     assert len(ds.PAUSED_TASKS) == 8 and "polymarket-analyze" in ds.PAUSED_TASKS
 
 
+def test_jugadores_acb_despues_de_las_recogidas_y_antes_del_reinicio():
+    t = ds.TASKS["acb-players-load"]
+    assert t.workflow == "acb-players-load.yml" and t.inputs == {"programado": "true"}
+    slots = [T(17, h, m) for h in range(24) for m in range(60) if ds.matches(t.cron, T(17, h, m))]
+    assert slots == [T(17, 6, 50)]
+    # la recogida de las 05:30 ya salió (y su margen de 60 min acabó) antes de la última franja posible
+    last = slots[0] + timedelta(minutes=t.max_late_min)
+    assert last <= T(17, 7, 30) and ds.latest_slot(ds.TASKS["sports-collect"], last) is None
+
+
 def test_retraso_maximo_cubre_el_intervalo_del_reloj():
     # con el reloj cada 5 min, cada franja tiene al menos una llamada dentro del margen
     assert all(t.max_late_min >= 10 for t in ds.TASKS.values())

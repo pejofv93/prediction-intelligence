@@ -1,0 +1,85 @@
+# Recarga (3 temporadas) y mantenimiento diario del historial de jugadores de la ACB (np-v1) desde
+# allsportsapi2 (scripts/ops/acb_players_load.py). Todo en el runner y en la caché de GitHub Actions
+# (acb_players_cache, como NBA y Euroliga): 0 lecturas y 0 escrituras de Firestore, nada en Google Cloud.
+# Cuota de FOOTBALL_RAPID_API_KEY (100/día, reinicio ~07:58 UTC) compartida con la recogida de Europa
+# (sports-collect 17:30 y 05:30 UTC), que va primero: el repartidor lanza esto a las 06:50 UTC y el
+# script solo pide dentro de 06:40-07:50 UTC, para con X-RateLimit-Requests-Remaining ≤ 10 o 429 y
+# lleva tope propio por pasada (90; max_peticiones solo lo baja). Si sports-collect sigue en marcha,
+# espera a que acabe (como mucho hasta las 07:40 UTC; si no, no pide nada).
+# Reanudable: cada pasada sigue donde lo dejó la anterior. Log: solo recuentos y cuota.
+name: acb-players-load
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_peticiones:
+        description: "Tope de peticiones en esta pasada (máx. 90; la ventana y el margen de 10 se aplican igual)"
+        default: "90"
+      programado:
+        description: "Solo el repartidor (/dispatch)"
+        default: "false"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: acb-players-load
+  cancel-in-progress: false
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install httpx scipy
+
+      - name: Esperar a que acabe la recogida de Europa (sports-collect)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          while :; do
+            n=$(gh run list --workflow sports-collect.yml --status in_progress --json databaseId --jq 'length' || echo 1)
+            q=$(gh run list --workflow sports-collect.yml --status queued --json databaseId --jq 'length' || echo 1)
+            [ "$n" = "0" ] && [ "$q" = "0" ] && { echo "sports-collect parado: se sigue"; break; }
+            if [ "$(date -u +%H%M)" -ge 0740 ]; then
+              echo "sports-collect sigue en marcha a las 07:40 UTC: hoy no se pide nada"
+              echo "SKIP=1" >> "$GITHUB_ENV"
+              break
+            fi
+            echo "sports-collect en marcha: espero 2 min"
+            sleep 120
+          done
+
+      - name: Caché de jugadores de la ACB
+        uses: actions/cache/restore@v4
+        with:
+          path: acb_players_cache
+          key: acb-players-v1-${{ github.run_id }}
+          restore-keys: acb-players-v1-
+
+      - name: Recarga / mantenimiento (solo lo que sobra de la cuota, margen 10)
+        if: ${{ env.SKIP != '1' }}
+        env:
+          FOOTBALL_RAPID_API_KEY: ${{ secrets.FOOTBALL_RAPID_API_KEY }}
+          MAX_REQUESTS: ${{ inputs.max_peticiones || '90' }}
+          CACHE_DIR: acb_players_cache
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "$MAX_REQUESTS" =~ ^[0-9]{1,2}$ ]] && [ "$MAX_REQUESTS" -le 90 ] || { echo "max_peticiones inválido (máx. 90)"; exit 1; }
+          python scripts/ops/acb_players_load.py
+
+      - name: Guardar caché (también si la pasada se corta)
+        if: ${{ always() && env.SKIP != '1' }}
+        uses: actions/cache/save@v4
+        with:
+          path: acb_players_cache
+          key: acb-players-v1-${{ github.run_id }}

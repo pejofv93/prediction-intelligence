@@ -68,6 +68,10 @@ SEASONS = WARMUP_SEASONS + EVAL_SEASONS
 LEAGUE_SEASONS = {
     "NBA": {"warmup": WARMUP_SEASONS, "eval": EVAL_SEASONS, "recent": RECENT_SEASONS},
     "EUR": {"warmup": ("E2023",), "eval": ("E2024", "E2025", "E2026"), "recent": ("E2025", "E2026")},
+    # ACB (18-dic, decisión del usuario: recarga de TRES temporadas por allsportsapi2): 2024-25 de
+    # calentamiento y se evalúan 2025-26 y la actual, que son también las recientes. Códigos de
+    # highlightly_basket.season_code (A2026 = 2026-27), los mismos de las fichas de la ACB.
+    "ACB": {"warmup": ("A2024",), "eval": ("A2025", "A2026"), "recent": ("A2025", "A2026")},
 }
 
 
@@ -605,4 +609,89 @@ def game_from_eur(game: dict, box: dict, positions: dict) -> tuple[Optional[dict
            "away": {"tid": away["code"], "code": away["code"], "players": _eur_players(a, positions)}}
     if not rec["home"]["players"] or not rec["away"]["players"]:
         return None, "box_score_vacio"
+    return rec, None
+
+
+# ── ACB: allsportsapi2 (RapidAPI, espejo de Sofascore) ─────────────────────────
+# Prueba del 18-dic (run 50281992858): /api/basketball/match/{id}/lineups trae home/away.players[] con
+# player{id, name, position}, substitute y statistics{secondsPlayed, points, rebounds, assists,
+# threePointsMade, …} en 23 de 23 jugadores. El partido (equipos, marcador, fecha, ronda) sale del
+# listado /api/basketball/tournament/264/season/{id}/matches/last/{página}.
+# Equipo = id de Sofascore (tid y code); las fichas de la ACB llevan el de Highlightly, así que las
+# une el nombre (acb_team_key).
+
+ACB_SOFASCORE_TOURNAMENT = 264
+
+
+def acb_season_code(year: str) -> Optional[str]:
+    """Etiqueta 'year' de /seasons de Sofascore → código de temporada: '26/27' → 'A2026'."""
+    head = str(year or "").split("/")[0].strip()
+    if not head.isdigit():
+        return None
+    y = int(head)
+    return f"A{2000 + y if y < 100 else y}"
+
+
+def _acb_position(raw) -> Optional[str]:
+    """'G', 'F', 'C', 'PG', 'SF', 'G-F', 'GF'… → G | F | C (la primera)."""
+    s = str(raw or "").strip().upper()
+    if not s:
+        return None
+    tok = s.replace("/", "-").replace(" ", "-").split("-")[0]
+    if tok in _POS_MAP:
+        return _POS_MAP[tok]
+    return tok[0] if tok[0] in POSITIONS else None
+
+
+def acb_is_playoff(event: dict) -> bool:
+    """¿Partido fuera de la fase regular? La fase regular trae roundInfo solo con «round»; los
+    playoffs, un nombre o cupRoundType (o «playoff» en el nombre del torneo)."""
+    ri = (event or {}).get("roundInfo") or {}
+    if ri.get("name") or ri.get("cupRoundType"):
+        return True
+    tname = str(((event or {}).get("tournament") or {}).get("name") or "").lower()
+    return "playoff" in tname or "play-off" in tname or "final" in tname
+
+
+def _acb_players(block: dict) -> tuple[list[dict], int]:
+    """(jugadores que jugaron, suma de puntos de TODOS los de la lista)."""
+    out, total = [], 0
+    for p in (block or {}).get("players") or []:
+        st = p.get("statistics") or {}
+        pts = _int(st.get("points"))
+        total += pts or 0
+        pl = p.get("player") or {}
+        pid = str(pl.get("id") or "")
+        secs = _int(st.get("secondsPlayed")) or 0
+        if not pid or secs <= 0:
+            continue
+        row = {"pid": pid, "name": pl.get("name") or pl.get("shortName"), "pos": _acb_position(pl.get("position")),
+               "start": p.get("substitute") is False, "min": min(secs // 60, 70),
+               "pts": pts, "reb": _int(st.get("rebounds")), "ast": _int(st.get("assists")),
+               "fg3m": _int(st.get("threePointsMade"))}
+        if all(row[s] is not None for s in STATS):
+            out.append(row)
+    return out, total
+
+
+def game_from_allsports(event: dict, lineups: dict, season: str) -> tuple[Optional[dict], Optional[str]]:
+    """Evento del listado + lineups de allsportsapi2 → (registro, None) o (None, motivo).
+    stype: 2 = fase regular, 3 = playoffs. Comprueba que los puntos de los jugadores sumen el marcador."""
+    from datetime import datetime, timezone
+    if ((event or {}).get("status") or {}).get("type") != "finished":
+        return None, "no_terminado"
+    ht, at = event.get("homeTeam") or {}, event.get("awayTeam") or {}
+    if not ht.get("id") or not at.get("id") or not event.get("startTimestamp"):
+        return None, "sin_equipos"
+    rec = {"gid": str(event.get("id")), "season": season,
+           "date": datetime.fromtimestamp(int(event["startTimestamp"]), tz=timezone.utc).strftime("%Y-%m-%d"),
+           "stype": 3 if acb_is_playoff(event) else SEASON_TYPE_RS}
+    for side, team, score in (("home", ht, event.get("homeScore")), ("away", at, event.get("awayScore"))):
+        players, total = _acb_players((lineups or {}).get(side) or {})
+        if not players:
+            return None, "box_score_vacio"
+        if total != _int((score or {}).get("current")):
+            return None, "puntos_no_cuadran"
+        rec[side] = {"tid": str(team["id"]), "code": str(team["id"]), "name": team.get("name"),
+                     "players": players}
     return rec, None
