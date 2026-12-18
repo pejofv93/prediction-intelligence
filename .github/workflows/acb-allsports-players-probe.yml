@@ -1,0 +1,51 @@
+# PRUEBA: ¿estadísticas por jugador de la ACB en allsportsapi2 (espejo de Sofascore)?
+# (scripts/ops/acb_allsports_players_probe.py)
+# COMO MÁXIMO 2 peticiones (tope en el código): 1) listado de partidos jugados de la ACB de una
+# temporada pasada · 2) lineups (box score) de un partido terminado de esa lista.
+# Gasta 2 de las 100/día de FOOTBALL_RAPID_API_KEY (compartida con _collect_uefa de
+# sports-collect 05:30/17:30 UTC; reinicio ~07:58 UTC). Firestore: 0 lecturas, 0 escrituras;
+# sin credenciales de GCP. Log público: código HTTP, cuota restante, nº de jugadores y nombres de
+# campos con cuántos jugadores los traen; ni nombres, ni ids, ni cifras. Manual, sin cron.
+name: acb-allsports-players-probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      season_id:
+        description: "id Sofascore de la temporada ACB (80922 = 2025/26, ya terminada)"
+        default: "80922"
+      page:
+        description: "página de matches/last (0 = los últimos jugados de esa temporada)"
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acb-allsports
+  cancel-in-progress: false
+
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install httpx
+
+      - name: Prueba jugadores ACB en allsportsapi2 (≤ 2 peticiones)
+        env:
+          FOOTBALL_RAPID_API_KEY: ${{ secrets.FOOTBALL_RAPID_API_KEY }}
+          SEASON_ID: ${{ inputs.season_id }}
+          PAGE: ${{ inputs.page }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "${SEASON_ID:-}" =~ ^[0-9]{1,7}$ ]] || { echo "season_id inválido"; exit 1; }
+          [[ "${PAGE:-}" =~ ^[0-9]{1,2}$ ]] || { echo "page inválida"; exit 1; }
+          python scripts/ops/acb_allsports_players_probe.py
