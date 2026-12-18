@@ -1,11 +1,22 @@
 """Mercados nuevos de jugadores (17-dic): marca o asiste, tarjeta, faltas cometidas y recibidas y paradas
 del portero. Datos INVENTADOS. Sin red ni Firestore."""
+import pytest
 import importlib.util
 import os
 import random
 from datetime import date, timedelta
 
 from analyzers import player_preview as pp
+_REAL = (pp.MARKETS, pp.STATS)          # valores reales del módulo, antes de la fixture
+
+
+@pytest.fixture(autouse=True)
+def _mercados_de_siempre(monkeypatch):
+    """Estos tests se escribieron con los mercados de siempre (NEW_MARKETS_LIVE apagado); desde el 18-dic
+    está encendido. Los que prueban los nuevos los encienden con su fixture o pasan ALL_* explícitamente."""
+    monkeypatch.setattr(pp, "MARKETS", pp.BASE_MARKETS)
+    monkeypatch.setattr(pp, "STATS", pp.BASE_STATS)
+
 
 
 def _pl(pid, pos, start, minutes, rng, gk=False):
@@ -39,9 +50,9 @@ def _docs(season, start, rounds=14, seed=1):
     return out
 
 
-def test_interruptor_apagado_las_fichas_no_cambian():
-    assert not pp.NEW_MARKETS_LIVE
-    assert pp.MARKETS == pp.BASE_MARKETS and pp.STATS == pp.BASE_STATS
+def test_interruptor_encendido_las_fichas_llevan_todos_los_mercados():
+    assert pp.NEW_MARKETS_LIVE
+    assert _REAL == (pp.ALL_MARKETS, pp.ALL_STATS)
     assert set(pp.ALL_MARKETS) == set(pp.BASE_MARKETS) | set(pp.NEW_MARKETS)
 
 

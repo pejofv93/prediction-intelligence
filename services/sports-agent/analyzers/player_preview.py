@@ -58,8 +58,8 @@ BASE_STATS = ("shots", "sot", "off", "goals", "assists")
 # no se guarda porque copia cardsYellow), faltas cometidas y recibidas (fouledOthers / fouledByOthers) y
 # paradas del portero (goalsSaved; solo porteros, y solo si el backtest mide cobertura ≥ 90 %).
 # Todos con el mismo modelo (ritmo por 90 encogido hacia su posición × minutos × rival × casa/fuera).
-# NEW_MARKETS_LIVE apagado: las fichas siguen con BASE_MARKETS hasta que la web y Telegram los sepan
-# enseñar y el usuario vea el backtest; el backtest los evalúa siempre (ALL_MARKETS).
+# NEW_MARKETS_LIVE ENCENDIDO el 18-dic (OK del usuario; backtest 17-dic: ⭐ ga, faltas c/r y paradas,
+# tarjeta sin ⭐; memoria medida por debajo del 80 % de 512Mi). El backtest los evalúa siempre (ALL_MARKETS).
 NEW_MARKETS: dict[str, tuple[str, tuple[float, ...]]] = {
     "ga_player": ("ga", (0.5,)),
     "cards_player": ("cards", (0.5,)),
@@ -68,7 +68,7 @@ NEW_MARKETS: dict[str, tuple[str, tuple[float, ...]]] = {
     "saves_player": ("saves", (1.5, 2.5, 3.5, 4.5)),
 }
 NEW_STATS = ("ga", "cards", "fouls_c", "fouls_d", "saves")
-NEW_MARKETS_LIVE = False
+NEW_MARKETS_LIVE = True
 ALL_MARKETS = {**BASE_MARKETS, **NEW_MARKETS}
 ALL_STATS = BASE_STATS + NEW_STATS
 MARKETS = ALL_MARKETS if NEW_MARKETS_LIVE else BASE_MARKETS
@@ -208,8 +208,9 @@ class History:
                 acc["n"] += 1
                 acc["min"] += p["min"]
                 for s in self.stats:
-                    if p["st"][s] is not None:
-                        acc["sum"][s] += p["st"][s]
+                    v = p["st"].get(s)          # .get: partidos armados sin las estadísticas nuevas
+                    if v is not None:
+                        acc["sum"][s] += v
                         acc["n_ok"][s] += 1
                 self.player_last[p["pid"]].append((g["date"], p["min"], t["team_id"]))
                 if p["pos"]:

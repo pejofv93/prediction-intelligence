@@ -13,6 +13,14 @@ from tests.test_player_preview_new_markets import _docs
 FX = {"div": "SP1", "home_team": "A", "away_team": "B"}
 HL_OF = {("SP1", "A"): 1, ("SP1", "B"): 2}
 
+@pytest.fixture(autouse=True)
+def _mercados_de_siempre(monkeypatch):
+    """Estos tests se escribieron con los mercados de siempre (NEW_MARKETS_LIVE apagado); desde el 18-dic
+    está encendido. Los que prueban los nuevos los encienden con su fixture o pasan ALL_* explícitamente."""
+    monkeypatch.setattr(pp, "MARKETS", pp.BASE_MARKETS)
+    monkeypatch.setattr(pp, "STATS", pp.BASE_STATS)
+
+
 
 @pytest.fixture
 def live(monkeypatch):
@@ -161,8 +169,8 @@ def test_pp_load_partido_a_partido_igual_que_todo_junto(monkeypatch, encendido):
                 old.predict("SP1", "2627", "home", tid, 5 - tid, pid)
 
 
-def test_interruptor_sigue_apagado():
-    assert pp.NEW_MARKETS_LIVE is False
+def test_interruptor_encendido():
+    assert pp.NEW_MARKETS_LIVE is True
 
 
 def test_linea_05_abierta_a_marca_o_asiste_y_tarjeta():

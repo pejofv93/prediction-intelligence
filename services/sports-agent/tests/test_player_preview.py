@@ -1,9 +1,18 @@
 """Jugadores en las fichas (pp-v1): modelo puro. Datos INVENTADOS (no se guardan respuestas reales de
 Highlightly en el repo, por sus términos). Sin red ni Firestore."""
+import pytest
 import random
 from datetime import date, timedelta
 
 from analyzers import player_preview as pp
+
+@pytest.fixture(autouse=True)
+def _mercados_de_siempre(monkeypatch):
+    """Estos tests se escribieron con los mercados de siempre (NEW_MARKETS_LIVE apagado); desde el 18-dic
+    está encendido. Los que prueban los nuevos los encienden con su fixture o pasan ALL_* explícitamente."""
+    monkeypatch.setattr(pp, "MARKETS", pp.BASE_MARKETS)
+    monkeypatch.setattr(pp, "STATS", pp.BASE_STATS)
+
 
 
 def _pl(pid, pos, start, minutes, shots=0, sot=0, goals=0, assists=0):
