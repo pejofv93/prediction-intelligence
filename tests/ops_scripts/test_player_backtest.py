@@ -17,7 +17,11 @@ def _docs():
             + _season_docs("2526", date(2025, 8, 15), seed=4) + _season_docs("2627", date(2026, 8, 15), seed=5))
 
 
-def test_informe_y_documento_solo_agregados():
+def test_informe_y_documento_solo_agregados(monkeypatch):
+    # Box scores inventados solo con las estadísticas de siempre (como _mercados_de_siempre en
+    # services/sports-agent/tests): con NEW_MARKETS_LIVE encendido (18-dic) MARKETS trae también los nuevos.
+    monkeypatch.setattr(pb.pp, "MARKETS", pb.pp.BASE_MARKETS)
+    monkeypatch.setattr(pb.pp, "STATS", pb.pp.BASE_STATS)
     docs = _docs()
     out = pb.compute(pb.pp.games_from_docs(docs))
     text = "\n".join(pb.coverage(docs) + out["report"])

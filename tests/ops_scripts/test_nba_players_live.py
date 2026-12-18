@@ -41,4 +41,7 @@ def test_sin_etiquetas_no_hay_pildora_ni_estrella():
     recs = _season(season="N2026", rounds=8, start=date(2026, 10, 20))
     out = live.compute_sections(recs, _fichas()[:1], {}, {}, {}, Counter())
     sec, pill = out["NBA_N2026_1"]
-    assert pill is None and not any(v["edge"] for p in sec["home"] for v in p["stats"].values())
+    # 17-dic (2661782): la píldora sale de cualquier mercado y la ⭐ («edge») es solo una marca: sin
+    # etiquetas puede haber píldora, pero nunca con ⭐.
+    assert not any(v["edge"] for p in sec["home"] for v in p["stats"].values())
+    assert pill is None or not pill.get("edge")
