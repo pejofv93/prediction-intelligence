@@ -154,6 +154,12 @@ def _is_extra_div(div: str) -> bool:
     return div in EXTRA_DIVS
 
 
+def _cards_unverified(div: str) -> bool:
+    """Ligas extra de Sofascore cuyas tarjetas aún no se usan (CARDS_UNVERIFIED_DIVS)."""
+    from collectors.extra_league_csv import CARDS_UNVERIFIED_DIVS
+    return div in CARDS_UNVERIFIED_DIVS
+
+
 def _add_opt(a: Optional[int], b: Optional[int]) -> Optional[int]:
     return None if a is None or b is None else a + b
 
@@ -163,7 +169,9 @@ def team_rows_from_csv_row(row: dict, div: str, season: str) -> list[dict]:
     Ligas extra (EXTRA_DIVS, 18-dic, decisión del usuario): amarillas o rojas sin dato (HY/AY/HR/AR
     vacíos) NO descartan el partido ni cuentan 0: yellows_*/reds_* del tipo que falte y cards_*,
     cards_total = None, con cards_missing=True; el resto de la fila es normal (el partido sale solo de
-    las tarjetas, como fouls = None en F2/B1/G1). Las divisiones de football-data no cambian."""
+    las tarjetas, como fouls = None en F2/B1/G1). Las divisiones de football-data no cambian.
+    CARDS_UNVERIFIED_DIVS (RO1/RS1/CZ1/AL1/BG1/SW1, Sofascore): tarjetas SIEMPRE None + cards_missing,
+    aunque el CSV traiga números (no se sabe si Sofascore omite los ceros); DK1/NO1 como arriba."""
     home = (row.get("HomeTeam") or "").strip()
     away = (row.get("AwayTeam") or "").strip()
     match_date = _parse_date(row.get("Date", ""))
@@ -174,6 +182,11 @@ def team_rows_from_csv_row(row: dict, div: str, season: str) -> list[dict]:
     if _is_extra_div(div):
         if any(vals[k] is None for k in _REQUIRED if k not in _CARD_COLS):
             return []
+        if _cards_unverified(div):
+            # Sofascore sin verificar si omite los ceros: tarjetas siempre ausentes, aunque haya números
+            for k in _CARD_COLS:
+                vals[k] = None
+            cards_missing = True
         # Un tipo de tarjeta con un solo lado = sin dato en los dos (tarjetas del partido incompletas)
         for a, b in (("HY", "AY"), ("HR", "AR")):
             if vals[a] is None or vals[b] is None:

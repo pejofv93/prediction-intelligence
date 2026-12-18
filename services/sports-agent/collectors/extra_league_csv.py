@@ -7,6 +7,7 @@ Lo rellena otro agente (cargadores en GitHub Actions desde ESPN y allsportsapi2)
 el formato y las funciones de guardar/leer. Interfaz fija (la usan los cargadores tal cual):
 
   EXTRA_DIVS  {código interno de división: país}
+  CARDS_UNVERIFIED_DIVS  subconjunto cuyas tarjetas se leen siempre como ausentes (ver más abajo)
   COLLECTION  "extra_league_csv"; un doc por división y temporada: f"{div}_{season}" (season = código
               de football-data, '2627', '2526').
   Filas = dicts con las claves de un CSV de football-data (CSV_FIELDS): Date (dd/mm/YYYY), HomeTeam,
@@ -35,6 +36,17 @@ logger = logging.getLogger(__name__)
 
 EXTRA_DIVS: dict[str, str] = {"DK1": "DEN", "NO1": "NOR", "RO1": "ROU", "RS1": "SRB", "CZ1": "CZE",
                               "AL1": "ALB", "BG1": "BUL", "SW1": "SUI"}
+# Ligas extra cuyas tarjetas NO se usan todavía (18-dic, decisión del usuario): salen de
+# allsportsapi2/Sofascore y no sabemos si Sofascore omite el ítem de amarillas/rojas cuando vale 0 (si lo
+# omite, "sin dato" sería en realidad 0 y excluir esos partidos inflaría las medias). Hasta saberlo, al leer
+# (fdco_team_matches.team_rows_from_csv_row) sus tarjetas son SIEMPRE None con cards_missing=True, aunque
+# el CSV traiga números: no entran en tarjetas de fichas ni de backtest; el resto de estadísticas sí.
+# El CSV se guarda igual (vacío si no hay dato). Cómo se quita: mirar el diagnóstico de tarjetas por liga
+# de la 1ª pasada de scripts/ops/extra_leagues_allsports_load.py (estado/resumen, "tarjetas"): si hay 0
+# explícitos (yellow/red presentes con 0), Sofascore no omite ceros → quitar la liga de este conjunto
+# (y, si en una liga nunca aparece el 0, decidir con el usuario). DK1/NO1 (ESPN, tarjetas explícitas) no
+# están aquí.
+CARDS_UNVERIFIED_DIVS: frozenset[str] = frozenset({"RO1", "RS1", "CZ1", "AL1", "BG1", "SW1"})
 COLLECTION = "extra_league_csv"
 CSV_FIELDS: tuple[str, ...] = ("Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HTHG", "HTAG", "HS", "AS",
                                "HST", "AST", "HF", "AF", "HC", "AC", "HY", "AY", "HR", "AR")

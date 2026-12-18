@@ -37,8 +37,16 @@ Peticiones:
 Si las 3 primeras peticiones de estadísticas no traen datos utilizables, PARA y lo deja anotado en la
 caché (probe.json): no vuelve a gastar hasta que se borre esa caché.
 
+Diagnóstico de tarjetas (18-dic, sin peticiones extra: solo con la respuesta de /statistics que ya se
+baja): ¿Sofascore manda 0 explícitos o omite el ítem cuando no hay tarjetas? Por liga y para cada partido
+guardado se mira el ítem de amarillas y el de rojas del periodo ALL: presente con total > 0, presente con
+0 explícito en algún lado (y 0-0), presente con un solo lado, o ausente del todo. Se acumula en el estado
+de la liga ({div}.json, "cards_diag") y sale en el log ("Tarjetas ...") y en el resumen ("tarjetas").
+Mientras no esté claro, esas ligas NO se usan para tarjetas (CARDS_UNVERIFIED_DIVS en
+collectors/extra_league_csv.py); el CSV se guarda igual (vacío si no hay dato).
+
 Log: peticiones, cuota restante según la cabecera y, por liga, partidos cargados/pendientes, sin
-estadísticas y sin descanso. Ni equipos ni ids de partido.
+estadísticas, sin descanso y el diagnóstico de tarjetas. Ni equipos ni ids de partido.
 Entorno: FOOTBALL_RAPID_API_KEY, CACHE_DIR (extra_allsports_cache), ACB_CACHE_DIR (acb_players_cache),
 MAX_REQUESTS (≤ 90), DRY_RUN (1 = no escribe), IGNORE_WINDOW (solo tests).
 """
@@ -76,6 +84,9 @@ STAT_KEYS = {"totalShotsOnGoal": ("HS", "AS"), "shotsOnGoal": ("HST", "AST"), "c
 STAT_NAMES = {"total shots": "totalShotsOnGoal", "shots on target": "shotsOnGoal", "corner kicks": "cornerKicks",
               "fouls": "fouls", "yellow cards": "yellowCards", "red cards": "redCards"}
 CARD_KEYS = ("yellowCards", "redCards")     # ausente = sin dato (columnas vacías), nunca 0
+CARD_LABELS = {"yellowCards": "amarillas", "redCards": "rojas"}
+# Categorías del diagnóstico de tarjetas por partido y tipo (ítem del periodo ALL)
+DIAG_CATS = ("mayor_0", "con_0", "cero_cero", "un_lado", "ausente")
 _EVENT_KEYS = ("id", "status", "homeTeam", "awayTeam", "homeScore", "awayScore", "startTimestamp")
 
 
@@ -137,8 +148,7 @@ def _num(v):
 
 def stats_from_response(data: dict) -> dict | None:
     """/api/match/{id}/statistics → {clave: (local, visitante)} del periodo ALL (None si no hay)."""
-    periods = (data or {}).get("statistics") or []
-    allp = next((p for p in periods if str(p.get("period")).upper() == "ALL"), None)
+    allp = _all_period(data)
     if allp is None:
         return None
     out = {}
@@ -153,6 +163,81 @@ def stats_from_response(data: dict) -> dict | None:
             a = _num(it.get("awayValue")) if it.get("awayValue") is not None else _num(it.get("away"))
             if h is not None and a is not None:
                 out[k] = (h, a)
+    return out
+
+
+def _all_period(data) -> dict | None:
+    periods = (data or {}).get("statistics") or [] if isinstance(data, dict) else []
+    return next((p for p in periods if str(p.get("period")).upper() == "ALL"), None)
+
+
+def card_items_diag(data) -> dict | None:
+    """Respuesta de /statistics → {"yellowCards"|"redCards": categoría} según venga el ítem en el periodo
+    ALL (el primero, como stats_from_response): "mayor_0" (los dos lados > 0), "con_0" (un lado 0 y el
+    otro > 0), "cero_cero" (0 explícito en los dos), "un_lado" (ítem con un solo lado legible) o
+    "ausente" (sin ítem). None si no hay periodo ALL. No pide nada: solo mira lo ya bajado."""
+    allp = _all_period(data)
+    if allp is None:
+        return None
+    seen = {}
+    for g in allp.get("groups") or []:
+        for it in g.get("statisticsItems") or []:
+            k = it.get("key")
+            if k not in STAT_KEYS:
+                k = STAT_NAMES.get(str(it.get("name") or "").strip().lower())
+            if k in CARD_KEYS and k not in seen:
+                seen[k] = it
+    out = {}
+    for k in CARD_KEYS:
+        it = seen.get(k)
+        if it is None:
+            out[k] = "ausente"
+            continue
+        h = _num(it.get("homeValue")) if it.get("homeValue") is not None else _num(it.get("home"))
+        a = _num(it.get("awayValue")) if it.get("awayValue") is not None else _num(it.get("away"))
+        if h is None or a is None:
+            out[k] = "un_lado"
+        elif h == 0 and a == 0:
+            out[k] = "cero_cero"
+        elif h == 0 or a == 0:
+            out[k] = "con_0"
+        else:
+            out[k] = "mayor_0"
+    return out
+
+
+def new_cards_diag() -> dict:
+    return {"partidos": 0, **{k: {c: 0 for c in DIAG_CATS} for k in CARD_KEYS}}
+
+
+def add_cards_diag(diag: dict, item_diag: dict | None) -> None:
+    """Suma un partido guardado al diagnóstico de la liga (sin periodo ALL no se cuenta)."""
+    if not item_diag:
+        return
+    diag["partidos"] = int(diag.get("partidos") or 0) + 1
+    for k in CARD_KEYS:
+        d = diag.setdefault(k, {c: 0 for c in DIAG_CATS})
+        d[item_diag[k]] = int(d.get(item_diag[k]) or 0) + 1
+
+
+def cards_diag_summary(diag: dict) -> dict:
+    """Diagnóstico acumulado → resumen legible por tipo y veredicto: ¿manda Sofascore 0 explícitos?"""
+    n = int((diag or {}).get("partidos") or 0)
+    out = {"partidos con estadísticas": n}
+    for k in CARD_KEYS:
+        d = {c: int(((diag or {}).get(k) or {}).get(c) or 0) for c in DIAG_CATS}
+        zero = d["con_0"] + d["cero_cero"]
+        if not n:
+            verdict = "sin partidos todavía"
+        elif zero:
+            verdict = "manda 0 explícitos"
+        elif d["ausente"]:
+            verdict = "nunca 0 explícito y ausente en algunos: posible omisión de ceros"
+        else:
+            verdict = "sin 0 explícitos ni ausentes todavía"
+        out[CARD_LABELS[k]] = {"presente >0": d["mayor_0"] + d["con_0"], "presente con 0 en algún lado": zero,
+                               "0-0 explícito": d["cero_cero"], "un solo lado": d["un_lado"],
+                               "ausente": d["ausente"], "veredicto": verdict}
     return out
 
 
@@ -218,7 +303,8 @@ def _save(cache: str, name: str, data: dict) -> None:
 
 def new_league_state(label: str) -> dict:
     return {"label": label, "sid": None, "season_name": None, "events": {}, "listing_complete": False,
-            "next_page": 0, "rows": {}, "attempts": {}, "skipped": [], "no_ht": [], "saved_hash": None}
+            "next_page": 0, "rows": {}, "attempts": {}, "skipped": [], "no_ht": [], "saved_hash": None,
+            "cards_diag": new_cards_diag()}
 
 
 def load_league(cache: str, div: str, label: str) -> dict:
@@ -313,6 +399,7 @@ def fill_stats(api: Api, cache: str, div: str, st: dict, probe: dict, counters: 
             st["attempts"].pop(k, None)
             if cards_missing(row):
                 counters["sin dato de tarjetas"] += 1
+            add_cards_diag(st["cards_diag"], card_items_diag(data))
             if not probe["verified"]:
                 probe["verified"] = True
                 _save(cache, "probe", probe)
@@ -390,7 +477,8 @@ def run(api: Api, cache: str, now: datetime, counters: Counter, dry_run: bool = 
                                 "sin dato de tarjetas": sum(1 for r in st["rows"].values() if cards_missing(r)),
                                 "sin estadísticas": len(st["skipped"]), "sin descanso": len(st["no_ht"]),
                                 "listado completo": bool(st["listing_complete"]), "cargada": loaded(st),
-                                "peticiones": counters.get(f"{div} peticiones", 0), "guardado": saved}
+                                "peticiones": counters.get(f"{div} peticiones", 0), "guardado": saved,
+                                "tarjetas": cards_diag_summary(st.get("cards_diag"))}
     out["_stop"] = stop
     return out
 
@@ -431,6 +519,13 @@ def main() -> int:
     print(f"Parada: {out.pop('_stop') or 'nada pendiente'}")
     for k, v in out.items():
         print(f"{k}: {v}")
+    for k, v in out.items():
+        t = v["tarjetas"]
+        print(f"Tarjetas {k}: {t['partidos con estadísticas']} partidos con estadísticas · "
+              + " · ".join(f"{lab}: >0 {t[lab]['presente >0']}, con 0 {t[lab]['presente con 0 en algún lado']} "
+                           f"(0-0 {t[lab]['0-0 explícito']}), un lado {t[lab]['un solo lado']}, "
+                           f"ausente {t[lab]['ausente']} → {t[lab]['veredicto']}"
+                           for lab in CARD_LABELS.values()))
     print(f"Recuentos: {dict(counters)}")
     return 1 if counters.get("errores al guardar") else 0
 

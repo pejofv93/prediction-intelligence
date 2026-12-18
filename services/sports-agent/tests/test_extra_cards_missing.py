@@ -37,11 +37,11 @@ def test_extra_sin_amarillas_ni_rojas_entra_sin_tarjetas():
 
 
 def test_extra_tipo_de_un_solo_lado_deja_los_dos_vacios():
-    home, away = fd.team_rows_from_csv_row(_row(ay=""), "RO1", "2627")
+    home, away = fd.team_rows_from_csv_row(_row(ay=""), "DK1", "2627")
     assert home["yellows_for"] is None and home["yellows_against"] is None
     assert (home["reds_for"], home["reds_against"]) == (0, 1)           # las rojas sí tienen dato
     assert home["cards_for"] is None and away["cards_total"] is None and home["cards_missing"]
-    home, _ = fd.team_rows_from_csv_row(_row(hr=""), "SW1", "2627")
+    home, _ = fd.team_rows_from_csv_row(_row(hr=""), "NO1", "2627")
     assert (home["yellows_for"], home["yellows_against"]) == (2, 3)
     assert home["reds_for"] is None and home["reds_against"] is None and home["cards_for"] is None
 
@@ -94,7 +94,7 @@ def test_almacen_csv_vacio_llega_como_ausente():
     """Cargador → extra_league_csv (vacío en el CSV) → lectura: None, no 0."""
     raw = xl.csv_to_rows(xl.rows_to_csv([_row(hr="", ar="")]))
     assert raw[0]["HR"] == "" and raw[0]["HY"] == "2"
-    home, _ = fd.team_rows_from_csv_row(raw[0], "BG1", "2627")
+    home, _ = fd.team_rows_from_csv_row(raw[0], "NO1", "2627")
     assert home["cards_for"] is None and home["cards_missing"] and home["corners_for"] == 6
 
 
@@ -197,7 +197,7 @@ def test_load_history_extra_con_tarjetas_vacias(monkeypatch):
     monkeypatch.setattr(ul.asyncio, "sleep", no_sleep)
     raw = _csv_season(2026, 3)
     raw[0] = {**raw[0], "HR": "", "AR": ""}
-    store = {("RO1", "2627"): xl.csv_to_rows(xl.rows_to_csv(raw))}
+    store = {("DK1", "2627"): xl.csv_to_rows(xl.rows_to_csv(raw))}
     info: dict = {}
     matches, _ = asyncio.run(ul.load_history("2627", client=object(), extra=info,
                                              load_extra=lambda d, s: store.get((d, s))))
@@ -205,3 +205,41 @@ def test_load_history_extra_con_tarjetas_vacias(monkeypatch):
     first = next(m for m in matches if m["date"] == "2026-08-01")
     assert first["h"]["cards"] is None and first["a"]["cards"] is None and first["h"]["corners"] is not None
     assert sum(m["h"]["cards"] is None for m in matches) == 1
+    # La misma liga como RO1 (Sofascore sin verificar): ninguna tarjeta, el resto igual
+    store = {("RO1", "2627"): store[("DK1", "2627")]}
+    matches, _ = asyncio.run(ul.load_history("2627", client=object(), extra={},
+                                             load_extra=lambda d, s: store.get((d, s))))
+    assert len(matches) == len(raw) and all(m["h"]["cards"] is None and m["a"]["cards"] is None for m in matches)
+    assert all(m["h"]["corners"] is not None for m in matches)
+
+
+# ── Ligas de Sofascore sin verificar (CARDS_UNVERIFIED_DIVS): tarjetas nunca ───────
+
+def test_conjunto_sin_verificar():
+    assert xl.CARDS_UNVERIFIED_DIVS == {"RO1", "RS1", "CZ1", "AL1", "BG1", "SW1"}
+    assert xl.CARDS_UNVERIFIED_DIVS <= set(xl.EXTRA_DIVS)
+    assert not xl.CARDS_UNVERIFIED_DIVS & {"DK1", "NO1", *FDCO_DIVS}
+
+
+@pytest.mark.parametrize("div", sorted(xl.CARDS_UNVERIFIED_DIVS))
+def test_sin_verificar_tarjetas_siempre_ausentes(div):
+    """Aunque el CSV traiga números (también 0 explícitos), tarjetas = None y cards_missing; el resto
+    de estadísticas exactamente igual que en DK1."""
+    for kw in ({}, {"hy": 0, "ay": 0, "hr": 0, "ar": 0}, {"hr": "", "ar": ""}, {"hy": "", "ay": "", "hr": "", "ar": ""}):
+        rows = fd.team_rows_from_csv_row(_row(**kw), div, "2627")
+        ref = fd.team_rows_from_csv_row(_row(**kw), "DK1", "2627")
+        assert len(rows) == 2
+        for r, d in zip(rows, ref):
+            assert all(r[k] is None for k in CARD_KEYS) and r["cards_missing"] is True
+            assert {k: v for k, v in r.items() if k not in (*CARD_KEYS, "div", "cards_missing")} == \
+                   {k: v for k, v in d.items() if k not in (*CARD_KEYS, "div", "cards_missing")}
+    # Si falta otra estadística, se descarta como antes
+    assert fd.team_rows_from_csv_row(_row(HC=""), div, "2627") == []
+
+
+@pytest.mark.parametrize("div", ("DK1", "NO1"))
+def test_espn_con_tarjetas_sin_cambios(div):
+    home, away = fd.team_rows_from_csv_row(_row(), div, "2627")
+    assert "cards_missing" not in home and (home["cards_for"], home["cards_against"], away["cards_total"]) == (2, 4, 6)
+    home, _ = fd.team_rows_from_csv_row(_row(hy=0, ay=0, hr=0, ar=0), div, "2627")
+    assert home["cards_total"] == 0 and "cards_missing" not in home

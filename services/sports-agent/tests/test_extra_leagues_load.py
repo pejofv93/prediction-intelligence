@@ -571,3 +571,92 @@ def test_allsports_tarjetas_de_un_solo_lado_y_log(tmp_path, store):
     assert store.calls[0][:3] == ("RO1", "2627", 3)
     rows = json.load(open(tmp_path / "RO1.json", encoding="utf-8"))["rows"].values()
     assert all(r["HR"] == "" and r["AR"] == "" and r["HY"] == 2 for r in rows)
+
+
+# ── Diagnóstico de tarjetas: ¿Sofascore manda 0 explícitos o los omite? ─────────
+
+def _set_card(st, key, h, a, drop=False):
+    for g in st["statistics"][0]["groups"]:
+        items = g["statisticsItems"]
+        for it in list(items):
+            if it["key"] == key:
+                if drop:
+                    items.remove(it)
+                else:
+                    it.update({"home": str(h), "away": str(a), "homeValue": h, "awayValue": a})
+    return st
+
+
+def test_diagnostico_de_tarjetas_por_item():
+    assert xa.card_items_diag(_stats()) == {"yellowCards": "mayor_0", "redCards": "ausente"}
+    assert xa.card_items_diag(_stats(red=True)) == {"yellowCards": "mayor_0", "redCards": "con_0"}
+    st = _set_card(_set_card(_stats(red=True), "redCards", 0, 0), "yellowCards", 0, 0)
+    assert xa.card_items_diag(st) == {"yellowCards": "cero_cero", "redCards": "cero_cero"}
+    st = _set_card(_stats(red=True), "yellowCards", 2, None)
+    assert xa.card_items_diag(st)["yellowCards"] == "un_lado"
+    assert xa.card_items_diag(_stats(yellow=False)) == {"yellowCards": "ausente", "redCards": "ausente"}
+    assert xa.card_items_diag({}) is None and xa.card_items_diag(None) is None
+    # Por nombre, sin clave (como stats_from_response)
+    st = _stats(red=True)
+    for g in st["statistics"][0]["groups"]:
+        for it in g["statisticsItems"]:
+            it.pop("key")
+    assert xa.card_items_diag(st) == {"yellowCards": "mayor_0", "redCards": "con_0"}
+
+
+def test_resumen_y_veredicto_del_diagnostico():
+    d = xa.new_cards_diag()
+    assert xa.cards_diag_summary(d)["rojas"]["veredicto"] == "sin partidos todavía"
+    for item in ({"yellowCards": "mayor_0", "redCards": "ausente"},
+                 {"yellowCards": "con_0", "redCards": "ausente"}, None):
+        xa.add_cards_diag(d, item)
+    s = xa.cards_diag_summary(d)
+    assert s["partidos con estadísticas"] == 2
+    assert s["amarillas"] == {"presente >0": 2, "presente con 0 en algún lado": 1, "0-0 explícito": 0,
+                              "un solo lado": 0, "ausente": 0, "veredicto": "manda 0 explícitos"}
+    assert s["rojas"]["ausente"] == 2 and "posible omisión de ceros" in s["rojas"]["veredicto"]
+    xa.add_cards_diag(d, {"yellowCards": "mayor_0", "redCards": "cero_cero"})
+    s = xa.cards_diag_summary(d)
+    assert s["rojas"]["0-0 explícito"] == 1 and s["rojas"]["veredicto"] == "manda 0 explícitos"
+
+
+def test_diagnostico_en_la_pasada_estado_y_log_sin_peticiones_extra(tmp_path, store, monkeypatch, capsys):
+    client = _Fake(remaining=1000, n_per_league=3)
+    api, out, c = _xa_run(tmp_path, client, max_req=1 + 1 + 3)
+    assert api.done == 5 and sum(1 for p in client.paths if "/statistics" in p) == 3
+    t = out["RO1 2627"]["tarjetas"]
+    assert t["partidos con estadísticas"] == 3
+    assert t["amarillas"]["presente >0"] == 3 and t["amarillas"]["presente con 0 en algún lado"] == 0
+    assert t["rojas"]["ausente"] == 3 and "posible omisión" in t["rojas"]["veredicto"]
+    assert out["RS1 2627"]["tarjetas"]["partidos con estadísticas"] == 0
+    saved = json.load(open(tmp_path / "RO1.json", encoding="utf-8"))
+    assert saved["cards_diag"]["partidos"] == 3 and saved["cards_diag"]["redCards"]["ausente"] == 3
+    # El CSV se guarda igual: roja vacía, amarilla con dato
+    assert all(r["HR"] == "" and r["HY"] == 2 for r in saved["rows"].values())
+    # Pasada siguiente sin partidos nuevos: no se cuenta dos veces
+    client = _Fake(remaining=1000, n_per_league=3)
+    _, out, _ = _xa_run(tmp_path, client, max_req=4)
+    assert out["RO1 2627"]["tarjetas"]["partidos con estadísticas"] == 3
+    # Log de main
+    monkeypatch.setenv("FOOTBALL_RAPID_API_KEY", "k")
+    monkeypatch.setenv("IGNORE_WINDOW", "1")
+    monkeypatch.setenv("CACHE_DIR", str(tmp_path / "m"))
+    monkeypatch.setenv("ACB_CACHE_DIR", _acb_cache(tmp_path, skipped=(2,)))
+    monkeypatch.setenv("MAX_REQUESTS", "5")
+    fake = _Fake(remaining=1000, n_per_league=3)
+    import httpx
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return fake
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(httpx, "Client", _Client)
+    xa.main()
+    log = capsys.readouterr().out
+    assert "Tarjetas RO1 2627: 3 partidos con estadísticas" in log and "rojas: >0 0" in log
+    assert "posible omisión de ceros" in log
