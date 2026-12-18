@@ -119,7 +119,9 @@ def row_stats(p: dict, fields_version: int, stats: tuple = None) -> dict:
 # mercado.» Lado = un equipo en un partido. Un lado ausente para una estadística no entra en ella ni como
 # historial (medias del jugador, de su posición, de la liga y lo que concede el rival) ni como partido
 # evaluado; sus otras estadísticas siguen igual.
-#   Docs con fields_present (colector desde el 18-dic): ausente si falta alguno de los campos que usa.
+#   Docs con fields_present (colector desde el 18-dic): ausente si falta alguno de los campos que usa,
+#     SOLO en remates/a puerta/fuera, faltas cometidas, faltas recibidas y paradas (estas, además, con
+#     a puerta del rival − goles del rival ≥ 1). Marca o asiste y tarjeta nunca, por la lista.
 #   Docs anteriores (el colector guardaba 0 lo que no llegaba): por ceros imposibles del equipo:
 #     remates totales 0 → remates, a puerta y fuera; faltas cometidas 0 → faltas cometidas; faltas
 #     recibidas 0 → faltas recibidas; paradas 0 con (a puerta del rival − goles del rival) ≥ 1 → paradas.
@@ -129,6 +131,8 @@ STAT_FIELDS: dict[str, tuple[str, ...]] = {
     "goals": ("goals",), "assists": ("assists",), "ga": ("goals", "assists"), "cards": ("yellows", "reds"),
     "fouls_c": ("fouls_committed",), "fouls_d": ("fouls_drawn",), "saves": ("saves",),
 }
+# Estadísticas en las que un 0 del equipo es imposible: las únicas que pueden quedar ausentes.
+INFERABLE_STATS = ("shots", "sot", "off", "fouls_c", "fouls_d", "saves")
 _TOT_KEYS = ("shots_total", "shots_on_target", "goals", "saves", "fouls_committed", "fouls_drawn")
 
 
@@ -146,11 +150,17 @@ def side_absent(team: dict, rival: dict, stats: Iterable[str] = None) -> set:
     """Estadísticas (de `stats`; None = ALL_STATS) para las que este lado no tiene dato. team y rival:
     equipos de un doc de hl_match_players (o de unproject_box). Puro."""
     stats = set(ALL_STATS if stats is None else stats)
+    tot, rtot = _side_totals(team), _side_totals(rival)
     fp = team.get("fields_present")
     if fp is not None:
+        # Solo en los mercados donde un 0 del equipo es imposible (decisión del usuario, 18-dic): si la API
+        # omitiera un campo cuando vale 0, goles/asistencias/tarjetas saldrían ausentes justo en los lados
+        # con 0. Marca o asiste y tarjeta nunca quedan ausentes por la lista.
         fp = set(fp)
-        return {s for s in stats if any(f not in fp for f in STAT_FIELDS.get(s, ()))}
-    tot, rtot = _side_totals(team), _side_totals(rival)
+        out = {s for s in INFERABLE_STATS if any(f not in fp for f in STAT_FIELDS[s])}
+        if "saves" in out and rtot["shots_on_target"] - rtot["goals"] < 1:
+            out.discard("saves")
+        return out & stats
     out = set()
     if tot["shots_total"] == 0:
         out |= {"shots", "sot", "off"}

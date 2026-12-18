@@ -182,8 +182,9 @@ def parse_box_score(raw, meta: dict) -> Optional[dict]:
             players.append(row)
         # fields_present (18-dic-2026, decisión del usuario): campos propios que Highlightly mandó en al
         # menos un jugador (con minutos) de este equipo. El que falta en un jugador se guarda 0 como
-        # siempre; si no lo trae NINGUNO, el lado queda ausente para los mercados que lo usan
-        # (player_preview.side_absent). Docs anteriores sin la lista: se infiere por ceros imposibles.
+        # siempre; si no lo trae NINGUNO, el lado queda ausente en los mercados que lo usan donde un 0
+        # del equipo es imposible (player_preview.side_absent; goles, asistencias y tarjetas nunca: la
+        # lista ahí es solo diagnóstico). Docs anteriores sin la lista: se infiere por ceros imposibles.
         teams.append({"team_id": tid, "team": tname, "side": side, "players": players, "totals": sums,
                       "fields_present": sorted(present)})
     if {t["side"] for t in teams} != {"home", "away"}:

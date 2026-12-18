@@ -87,9 +87,42 @@ def test_con_fields_present_manda_la_lista_y_no_se_infiere():
     a = _team([_p(1, "Goalkeeper")], fields_present=sorted(h._PLAYER_FIELDS.values()))
     b = _team([_p(3, shots_total=4, shots_on_target=3, goals=1)], "away", 2)
     assert pp.side_absent(a, b) == set()
-    a["fields_present"] = [f for f in a["fields_present"] if f not in ("reds", "assists")]
-    assert pp.side_absent(a, b) == {"cards", "assists", "ga"}
-    assert pp.side_absent(a, b, ("shots", "cards")) == {"cards"}
+    a["fields_present"] = [f for f in a["fields_present"] if f not in ("fouls_drawn", "shots_on_target")]
+    assert pp.side_absent(a, b) == {"fouls_d", "sot", "off"}
+    assert pp.side_absent(a, b, ("shots", "fouls_d")) == {"fouls_d"}
+
+
+def test_fields_present_paradas_solo_con_a_puerta_del_rival_sin_gol():
+    fields = [f for f in h._PLAYER_FIELDS.values() if f != "saves"]
+    a = _team([_p(1, "Goalkeeper", shots_total=1, fouls_committed=1, fouls_drawn=1)], fields_present=fields)
+    rival = _team([_p(3, shots_total=2, shots_on_target=2, goals=2)], "away", 2)
+    assert pp.side_absent(a, rival) == set()                    # 2 a puerta, 2 goles: 0 paradas posible
+    rival["players"][0]["goals"] = 1
+    assert pp.side_absent(a, rival) == {"saves"}
+
+
+def test_doc_nuevo_sin_goles_ni_rojas_sigue_evaluando_marca_o_asiste_y_tarjeta():
+    """Si la API omitiera goalsScored y cardsRed en un equipo (p. ej. por valer 0), marca o asiste y
+    tarjeta NO quedan ausentes: se evalúan como hoy."""
+    fields = [f for f in h._PLAYER_FIELDS.values() if f not in ("goals", "reds")]
+    docs = []
+    for r in range(16):
+        d = _doc(r, (date(2024, 8, 1) + timedelta(days=7 * r)).isoformat(), home_fc=2)
+        d["season"] = "2425"
+        d["teams"][0]["fields_present"] = fields
+        d["teams"][1]["fields_present"] = sorted(h._PLAYER_FIELDS.values())
+        docs.append(d)
+    home, away = docs[0]["teams"]
+    for mk in ("ga_player", "cards_player", "goals_player"):
+        assert pp.side_has(home, away, mk)
+    games = pp.games_from_docs(docs, pp.ALL_STATS)
+    assert all(g["home"]["absent"] == () for g in games)
+    rows_p, _, counts = pp.backtest_rows(games, pp.ALL_MARKETS)
+    assert not any(k.startswith("ausente: ") for k in counts)
+    from collections import Counter
+    for mk in ("ga_player", "cards_player"):
+        per = Counter(r[7] for r in rows_p if r[2] == mk)
+        assert per and all(n == 2 * len(pp.ALL_MARKETS[mk][1]) for n in per.values())   # los dos lados
 
 
 # ── Modelo: el lado ausente no entra en ese mercado; los demás sí ────────────
