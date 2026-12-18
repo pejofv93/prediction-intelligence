@@ -1,4 +1,4 @@
-"""Backtest walk-forward por día del modelo de jugadores np-v1 de la NBA y de la Euroliga (LEAGUE=NBA|EUR)
+"""Backtest walk-forward por día del modelo de jugadores np-v1 de la NBA, la Euroliga y la ACB (LEAGUE=NBA|EUR|ACB)
 (services/sports-agent/analyzers/nba_player_preview.py): puntos, rebotes, asistencias y triples.
 
 Sin Firestore y sin Cloud Run (decisión del usuario, 10-dic: nada que aumente recursos o coste en
@@ -10,6 +10,9 @@ Peticiones: 1 scoreboard por día de temporada que no esté hecho y 1 summary po
 Euroliga (10-dic): boxscore de live.euroleague.net (sin clave; corta a ~75 seguidas con 429 y
 Retry-After ≈ 300 s, que se respeta), calendario del feed de la Euroliga y posiciones de
 api-live.euroleague.net (1 petición por temporada). Caché propia (otro CACHE_DIR).
+
+ACB (18-dic): 0 peticiones aquí; lee la caché que llena acb_players_load.py (allsportsapi2) y no
+calcula nada hasta que la recarga de las temporadas pasadas esté completa.
 
 Por defecto SOLO LECTURA. Con CONFIRMAR=ESCRIBIR guarda SOLO match_preview_metrics/np-v1-{liga}_backtest
 (un documento: líneas, métricas agregadas y etiquetas por mercado).
@@ -209,8 +212,22 @@ def fill_season_eur(cache: str, season: str, deadline: float, counters: Counter,
     return games
 
 
+def load_season_acb(cache: str, season: str, deadline: float, counters: Counter) -> dict:
+    """ACB (18-dic): aquí no se pide nada. El historial lo baja solo acb_players_load.py (06:50 UTC,
+    con lo que sobra de la cuota de allsportsapi2 tras la recogida de Europa); esto lee la caché."""
+    return load_season(cache, season)[0]
+
+
+def acb_pending(cache: str, now=None) -> list[str]:
+    """Temporadas pasadas de la ACB que la recarga aún no ha completado (la actual nunca lo está)."""
+    now = now or datetime.now(timezone.utc)
+    cur = f"A{now.year if now.month >= 8 else now.year - 1}"
+    return [s for s in npp.seasons_of("ACB")["all"] if s != cur and not load_season(cache, s)[1].get("complete")]
+
+
 def fill(league: str, cache: str, season: str, deadline: float, counters: Counter) -> dict:
-    return (fill_season_eur if league == "EUR" else fill_season)(cache, season, deadline, counters)
+    fn = {"EUR": fill_season_eur, "ACB": load_season_acb}.get(league, fill_season)
+    return fn(cache, season, deadline, counters)
 
 
 # ── Backtest ───────────────────────────────────────────────────────────────────
@@ -310,6 +327,10 @@ def main() -> int:
     budget = float(os.environ.get("TIME_BUDGET_MIN", "300")) * 60
     deadline = time.monotonic() + budget
     counters: Counter = Counter()
+    if league == "ACB" and acb_pending(cache):
+        print(f"Recarga de la ACB sin terminar (faltan {acb_pending(cache)}; la hace acb-players-load a las "
+              "06:50 UTC): sin backtest.")
+        return 0
     records = []
     for s in seasons:
         recs = fill(league, cache, s.strip(), deadline, counters)
