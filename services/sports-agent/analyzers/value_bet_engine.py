@@ -2143,12 +2143,72 @@ _EXTREME_UNDERDOG_ODDS: dict[str, float] = {
 # TTL no crítico — se invalida al reiniciar el proceso (Cloud Run, max 24h).
 _STANDINGS_CACHE: dict[str, int] = {}
 
+# Penalización por posición en la tabla (5g-i, rival_position_better). Hasta hoy NUNCA se ha
+# aplicado: la lectura de abajo busca team_id en la raíz de standings, pero standings/{liga}
+# guarda la tabla dentro de «teams» ({team_id: {position, …}}) → siempre None. Con True se lee la
+# posición del documento standings/{liga} (el mismo que ya lee MOTIVATION_CHECK, una lectura por
+# liga y pasada: 0 lecturas más) y la penalización empieza a aplicarse. APAGADO hasta que el
+# backtest con y sin penalización (scripts/ops/table_position_backtest.py, workflow manual
+# sports-table-position-backtest) diga que mejora. Con False, producción hace exactamente lo de antes.
+TABLE_POSITION_LIVE: bool = False
+
+
+def _table_position_from_standings(standings_teams: dict | None, team_id: int | str | None) -> int | None:
+    """Posición de team_id en el mapa «teams» de standings/{liga} ({str(team_id): {"position": …}}).
+    None si falta el equipo o la posición no es un entero positivo."""
+    if not team_id or not isinstance(standings_teams, dict):
+        return None
+    entry = standings_teams.get(str(team_id))
+    if not isinstance(entry, dict):
+        return None
+    try:
+        pos = int(entry.get("position") or 0)
+    except (TypeError, ValueError):
+        return None
+    return pos if pos > 0 else None
+
+
+def _table_position_penalty(sel_pos: int | None, rival_pos: int | None) -> tuple[float, str | None]:
+    """Regla 5g-i: el rival está mejor clasificado que el equipo elegido.
+    Δ = pos_elegido − pos_rival (positivo = rival más arriba). Δ > 6 → ×0.80; Δ > 3 → ×0.90; si no, ×1.
+    Devuelve (factor, etiqueta para CONTEXT_PENALTY o None). Sin las dos posiciones → (1.0, None).
+    La usa también el backtest, para medir exactamente la misma regla."""
+    if sel_pos is None or rival_pos is None:
+        return 1.0, None
+    diff = sel_pos - rival_pos
+    if diff > 6:
+        return 0.80, f"rival_position_better(rival={rival_pos} sel={sel_pos} Δ={diff})(−20%)"
+    if diff > 3:
+        return 0.90, f"rival_position_better(rival={rival_pos} sel={sel_pos} Δ={diff})(−10%)"
+    return 1.0, None
+
+
+def _get_table_position_live(team_id: int | str | None, league: str) -> int | None:
+    """Lectura buena (solo con TABLE_POSITION_LIVE): standings/{liga} → teams[str(team_id)].position.
+    Dentro de una pasada de analyze el documento sale de la caché de la pasada (ya leído por
+    MOTIVATION_CHECK); fuera, una lectura por id. Sin caché de proceso: la tabla cambia tras cada collect."""
+    if not team_id or not league:
+        return None
+    try:
+        from analyzers.analyze_pass_cache import get_doc as _pass_get_doc
+        snap = _pass_get_doc("standings", league)
+        if not snap.exists:
+            return None
+        return _table_position_from_standings((snap.to_dict() or {}).get("teams"), team_id)
+    except Exception as e:
+        logger.debug("_get_table_position_live(%s, %s): %s", team_id, league, e)
+        return None
+
 
 def _get_table_position(team_id: int | str | None, league: str) -> int | None:
     """
     Lee la posición en tabla de un equipo desde col("standings") con cache en memoria.
     Devuelve None si el dato no está disponible.
+    Con TABLE_POSITION_LIVE=False (por defecto) es la lectura de siempre, que busca team_id en la
+    raíz de standings y por eso devuelve None; con True, _get_table_position_live.
     """
+    if TABLE_POSITION_LIVE:
+        return _get_table_position_live(team_id, league)
     if not team_id:
         return None
     key = f"{league}_{team_id}"
@@ -3042,18 +3102,10 @@ async def generate_signal(enriched_match: dict) -> list[dict]:
         try:
             _ctx_sel_pos   = _get_table_position(_selected_team_id, league)
             _ctx_rival_pos = _get_table_position(_rival_team_id, league)
-            if _ctx_sel_pos is not None and _ctx_rival_pos is not None:
-                _pos_diff = _ctx_sel_pos - _ctx_rival_pos  # positivo = rival está más arriba (número menor)
-                if _pos_diff > 6:
-                    best_confidence = round(best_confidence * 0.80, 4)
-                    _ctx_penalties.append(
-                        f"rival_position_better(rival={_ctx_rival_pos} sel={_ctx_sel_pos} Δ={_pos_diff})(−20%)"
-                    )
-                elif _pos_diff > 3:
-                    best_confidence = round(best_confidence * 0.90, 4)
-                    _ctx_penalties.append(
-                        f"rival_position_better(rival={_ctx_rival_pos} sel={_ctx_sel_pos} Δ={_pos_diff})(−10%)"
-                    )
+            _pos_factor, _pos_label = _table_position_penalty(_ctx_sel_pos, _ctx_rival_pos)
+            if _pos_label is not None:
+                best_confidence = round(best_confidence * _pos_factor, 4)
+                _ctx_penalties.append(_pos_label)
         except Exception as _cpe:
             logger.debug("generate_signal(%s): error posición en tabla — %s", match_id, _cpe)
 
