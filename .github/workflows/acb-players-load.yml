@@ -7,6 +7,11 @@
 # lleva tope propio por pasada (90; max_peticiones solo lo baja). Si sports-collect sigue en marcha,
 # espera a que acabe (como mucho hasta las 07:40 UTC; si no, no pide nada).
 # Reanudable: cada pasada sigue donde lo dejó la anterior. Log: solo recuentos y cuota.
+# Después, sin tareas nuevas, dos pasos de las ligas extra de la Conference (no tumban el de la ACB:
+# continue-on-error y aviso al final): 1) mantenimiento ESPN de DK1/NO1 (sin cuota) y 2) allsportsapi2
+# RO1/RS1/CZ1/AL1/BG1 y luego SW1 (scripts/ops/extra_leagues_allsports_load.py), que solo gasta si la
+# recarga de la ACB ya terminó y con las mismas guardas (ventana, margen de 10, 429). Cada uno con su
+# caché; escriben solo extra_league_csv (si cambió).
 name: acb-players-load
 
 on:
@@ -83,3 +88,88 @@ jobs:
         with:
           path: acb_players_cache
           key: acb-players-v1-${{ github.run_id }}
+
+      # ── Ligas extra de la Conference (no tocan el paso de la ACB; un fallo aquí no lo tumba) ──
+      - name: Dependencias de las ligas extra
+        id: extra_deps
+        continue-on-error: true
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP (ligas extra)
+        id: extra_auth
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Caché de ESPN (ligas extra)
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: extra_espn_cache
+          key: extra-espn-v1-${{ github.run_id }}
+          restore-keys: extra-espn-v1-
+
+      - name: Mantenimiento ESPN DK1/NO1 (sin cuota)
+        id: extra_espn
+        continue-on-error: true
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          MODE: mantenimiento
+          CACHE_DIR: extra_espn_cache
+        run: python scripts/ops/extra_leagues_espn_load.py
+
+      - name: Guardar caché de ESPN (ligas extra)
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: extra_espn_cache
+          key: extra-espn-v1-${{ github.run_id }}
+
+      - name: Caché de allsportsapi2 (ligas extra)
+        if: ${{ env.SKIP != '1' }}
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: extra_allsports_cache
+          key: extra-allsports-v1-${{ github.run_id }}
+          restore-keys: extra-allsports-v1-
+
+      - name: allsportsapi2 RO1/RS1/CZ1/AL1/BG1 y SW1 (solo si la ACB terminó; margen 10)
+        id: extra_allsports
+        if: ${{ env.SKIP != '1' }}
+        continue-on-error: true
+        env:
+          FOOTBALL_RAPID_API_KEY: ${{ secrets.FOOTBALL_RAPID_API_KEY }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          MAX_REQUESTS: "90"
+          CACHE_DIR: extra_allsports_cache
+          ACB_CACHE_DIR: acb_players_cache
+        run: python scripts/ops/extra_leagues_allsports_load.py
+
+      - name: Guardar caché de allsportsapi2 (ligas extra)
+        if: ${{ always() && env.SKIP != '1' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: extra_allsports_cache
+          key: extra-allsports-v1-${{ github.run_id }}
+
+      - name: Aviso si fallaron las ligas extra
+        if: ${{ always() }}
+        env:
+          R_DEPS: ${{ steps.extra_deps.outcome }}
+          R_AUTH: ${{ steps.extra_auth.outcome }}
+          R_ESPN: ${{ steps.extra_espn.outcome }}
+          R_ALL: ${{ steps.extra_allsports.outcome }}
+        run: |
+          echo "Ligas extra: dependencias=$R_DEPS auth=$R_AUTH espn=$R_ESPN allsportsapi2=$R_ALL"
+          for r in "$R_DEPS" "$R_AUTH" "$R_ESPN" "$R_ALL"; do
+            [ "$r" = "failure" ] && echo "::warning::Ligas extra con fallo (dependencias=$R_DEPS auth=$R_AUTH espn=$R_ESPN allsportsapi2=$R_ALL); la ACB no se ve afectada"
+          done
+          exit 0

@@ -1,0 +1,75 @@
+# Ligas extra de la Conference por ESPN (scripts/ops/extra_leagues_espn_load.py): Dinamarca (DK1) y
+# Noruega (NO1), temporada actual y anterior, con tiros, a puerta, córners, faltas, tarjetas y descanso.
+# API pública de ESPN sin clave ni cuota. Caché de GitHub Actions (extra_espn_cache) para no repetir
+# partidos ya guardados. Escribe SOLO extra_league_csv (save_rows, si cambiaron); con dry_run=true solo
+# lee el doc de comprobación. Manual: carga inicial (~1.000 peticiones) o mantenimiento. El
+# mantenimiento diario va en acb-players-load (sin tareas nuevas). Log: solo recuentos.
+name: extra-leagues-espn-load
+
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "carga (todo lo que falte de las 2 temporadas) o mantenimiento (días recientes)"
+        default: "carga"
+      dry_run:
+        description: "true = no escribe en Firestore"
+        default: "true"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extra-leagues-espn
+  cancel-in-progress: false
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx
+
+      - name: Entradas
+        env:
+          MODO: ${{ inputs.modo }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          [[ "$MODO" == "carga" || "$MODO" == "mantenimiento" ]] || { echo "modo inválido"; exit 1; }
+          [[ "$DRY" == "true" || "$DRY" == "false" ]] || { echo "dry_run inválido (true/false)"; exit 1; }
+
+      - name: Caché de ESPN
+        uses: actions/cache/restore@v4
+        with:
+          path: extra_espn_cache
+          key: extra-espn-v1-${{ github.run_id }}
+          restore-keys: extra-espn-v1-
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Cargar DK1/NO1 desde ESPN
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          MODE: ${{ inputs.modo }}
+          DRY_RUN: ${{ inputs.dry_run == 'true' && '1' || '' }}
+          CACHE_DIR: extra_espn_cache
+        run: python scripts/ops/extra_leagues_espn_load.py
+
+      - name: Guardar caché (también si la pasada se corta)
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: extra_espn_cache
+          key: extra-espn-v1-${{ github.run_id }}
