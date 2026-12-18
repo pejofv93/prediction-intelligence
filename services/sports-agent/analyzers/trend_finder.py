@@ -181,32 +181,44 @@ def _league_averages(league: str) -> dict:
     Cacheado 1h en memoria — evita releer la colección por cada candidato de
     la jornada. Amarillas y rojas separadas (antes "cards" las mezclaba) para
     poder emitir "expulsiones" como mercado propio.
+
+    Solo docs frescos (mismo filtro de 45 días que _read_corner_stats: los
+    docs congelados de abril bajaban la media y creaban señales de más). Cada
+    campo con su propio denominador: un doc entra en la media de un campo solo
+    si trae home_X y away_X con valor (clave ausente o None = sin dato, no 0;
+    un 0 explícito sí cuenta). Campo sin ningún doc válido → la clave no sale
+    en el resultado, y _rolling_candidates lo lee como 0 → no emite ese
+    mercado (igual que hoy sin datos). Sin ningún doc fresco → {} → ningún
+    candidato rolling para la liga (igual que hoy con la liga vacía).
     """
     now = datetime.now(timezone.utc)
     cached = _LEAGUE_AVG_CACHE.get(league)
     if cached and (now - cached[0]).total_seconds() < _LEAGUE_AVG_TTL_SECONDS:
         return cached[1]
 
-    corners_sum, yellows_sum, reds_sum = 0.0, 0.0, 0.0
-    shots_sum, shots_on_target_sum, fouls_sum, ht_goals_sum = 0.0, 0.0, 0.0, 0.0
+    # campo (doc: home_<campo>/away_<campo>) → decimales del resultado
+    fields = {"corners": 2, "yellows": 2, "reds": 3, "shots": 2,
+              "shots_on_target": 2, "fouls": 2, "ht_goals": 3}
+    sums = {k: 0.0 for k in fields}
+    counts = {k: 0 for k in fields}
     n = 0
     for doc in _league_team_docs(league):
-        corners_sum += (doc.get("home_corners", 0) + doc.get("away_corners", 0)) / 2
-        yellows_sum += (doc.get("home_yellows", 0) + doc.get("away_yellows", 0)) / 2
-        reds_sum += (doc.get("home_reds", 0) + doc.get("away_reds", 0)) / 2
-        shots_sum += (doc.get("home_shots", 0) + doc.get("away_shots", 0)) / 2
-        shots_on_target_sum += (doc.get("home_shots_on_target", 0) + doc.get("away_shots_on_target", 0)) / 2
-        fouls_sum += (doc.get("home_fouls", 0) + doc.get("away_fouls", 0)) / 2
-        ht_goals_sum += (doc.get("home_ht_goals", 0) + doc.get("away_ht_goals", 0)) / 2
+        if _is_corner_stats_stale(doc):
+            continue
         n += 1
+        for key in fields:
+            home, away = doc.get(f"home_{key}"), doc.get(f"away_{key}")
+            if home is None or away is None:
+                continue
+            sums[key] += (home + away) / 2
+            counts[key] += 1
 
-    result = (
-        {"corners": round(corners_sum / n, 2), "yellows": round(yellows_sum / n, 2),
-         "reds": round(reds_sum / n, 3), "shots": round(shots_sum / n, 2),
-         "shots_on_target": round(shots_on_target_sum / n, 2), "fouls": round(fouls_sum / n, 2),
-         "ht_goals": round(ht_goals_sum / n, 3), "n_teams": n}
-        if n else {}
-    )
+    result: dict = {}
+    if n:
+        for key, dec in fields.items():
+            if counts[key]:
+                result[key] = round(sums[key] / counts[key], dec)
+        result["n_teams"] = n
     _LEAGUE_AVG_CACHE[league] = (now, result)
     return result
 
