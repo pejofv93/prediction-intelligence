@@ -695,3 +695,70 @@ def game_from_allsports(event: dict, lineups: dict, season: str) -> tuple[Option
         rec[side] = {"tid": str(team["id"]), "code": str(team["id"]), "name": team.get("name"),
                      "players": players}
     return rec, None
+
+
+# ── ACB: equipo de Sofascore (historial) ↔ equipo de Highlightly (fichas), por nombre ──────────
+# Los patrocinadores cambian el nombre según la fuente y la temporada («Dreamland Gran Canaria» /
+# «Gran Canaria», «Surne Bilbao Basket» / «Bilbao»): cada club tiene palabras que solo usa él. Se
+# mira en orden (Gran Canaria antes que «canarias», que es el CB Canarias de Tenerife). Sin palabra
+# conocida, el nombre normalizado entero.
+ACB_TEAM_WORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("real_madrid", ("real madrid",)),
+    ("barcelona", ("barcelona", "barca")),
+    ("valencia", ("valencia",)),
+    ("unicaja", ("unicaja", "malaga")),
+    ("baskonia", ("baskonia", "vitoria", "saski")),
+    ("murcia", ("murcia",)),
+    ("gran_canaria", ("gran canaria", "dreamland", "herbalife")),
+    ("tenerife", ("tenerife", "la laguna", "canarias", "iberostar", "lenovo")),
+    ("joventut", ("joventut", "badalona", "penya")),
+    ("manresa", ("manresa",)),
+    ("bilbao", ("bilbao",)),
+    ("zaragoza", ("zaragoza",)),
+    ("girona", ("girona",)),
+    ("breogan", ("breogan", "lugo")),
+    ("granada", ("granada", "coviran")),
+    ("lleida", ("lleida", "lerida")),
+    ("andorra", ("andorra",)),
+    ("burgos", ("burgos",)),
+    ("coruna", ("coruna", "leyma")),
+    ("obradoiro", ("obradoiro", "santiago", "monbus")),
+    ("fuenlabrada", ("fuenlabrada",)),
+    ("estudiantes", ("estudiantes",)),
+    ("palencia", ("palencia",)),
+    ("betis", ("betis", "sevilla")),
+    ("valladolid", ("valladolid",)),
+    ("alicante", ("lucentum", "alicante")),
+    ("menorca", ("menorca",)),
+)
+
+
+def _norm_name(name) -> str:
+    import re
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode().lower()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
+
+
+def acb_team_key(name) -> str:
+    """Clave del club de la ACB a partir de su nombre en cualquier fuente ('' si no hay nombre)."""
+    n = _norm_name(name)
+    if not n:
+        return ""
+    padded = f" {n} "
+    for key, words in ACB_TEAM_WORDS:
+        if any(f" {w} " in padded for w in words):
+            return key
+    return n
+
+
+def acb_team_ids(records: Iterable[dict]) -> dict:
+    """{clave del club: id de Sofascore} con el partido más reciente de cada uno."""
+    out = {}
+    for g in sorted(records, key=lambda x: x.get("date") or ""):
+        for side in ("home", "away"):
+            t = g.get(side) or {}
+            k = acb_team_key(t.get("name"))
+            if k and t.get("tid"):
+                out[k] = t["tid"]
+    return out

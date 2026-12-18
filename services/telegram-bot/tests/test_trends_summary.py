@@ -379,6 +379,9 @@ def test_nba_pildora_de_jugador():
     eur = ts.match_block({**_basket(), "np_pill": pill}, [])    # la Euroliga también
     assert "⭐ Ana &lt;Uno&gt; (Noche Uno) más de <b>23,5</b> puntos" in eur and eur.count("⭐") == 1
     assert "Ana" not in ts.match_block({**p, "np_pill": None}, [])
+    acb = {**_basket(), "div": "ACB", "league_name": None, "np_pill": pill}    # y la ACB (18-dic)
+    acb_txt = ts.match_block(acb, [])
+    assert "🏀 ACB" in acb_txt and "⭐ Ana &lt;Uno&gt; (Noche Uno) más de <b>23,5</b> puntos" in acb_txt
 
 
 # ── Criterio nuevo del 17-dic (ALL_MARKETS_LIVE): todos los mercados, ⭐ solo como marca ──────────

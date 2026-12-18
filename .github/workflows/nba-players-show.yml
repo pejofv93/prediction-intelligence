@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       liga:
-        description: "NBA o EUR (Euroliga)"
+        description: "NBA, EUR (Euroliga) o ACB"
         default: "NBA"
       pubkey_b64:
         description: "Clave pública RSA (PEM en base64, una línea)"
@@ -38,14 +38,14 @@ jobs:
       - name: Liga
         env:
           LIGA: ${{ inputs.liga }}
-        run: '[[ "$LIGA" == "NBA" || "$LIGA" == "EUR" ]] || { echo "liga inválida"; exit 1; }'
+        run: '[[ "$LIGA" == "NBA" || "$LIGA" == "EUR" || "$LIGA" == "ACB" ]] || { echo "liga inválida"; exit 1; }'
 
       - name: Caché de box scores
         uses: actions/cache/restore@v4
         with:
-          path: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}_players_cache
-          key: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}-players-v1-${{ github.run_id }}
-          restore-keys: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}-players-v1-
+          path: ${{ inputs.liga == 'EUR' && 'eur' || inputs.liga == 'ACB' && 'acb' || 'nba' }}_players_cache
+          key: ${{ inputs.liga == 'EUR' && 'eur' || inputs.liga == 'ACB' && 'acb' || 'nba' }}-players-v1-${{ github.run_id }}
+          restore-keys: ${{ inputs.liga == 'EUR' && 'eur' || inputs.liga == 'ACB' && 'acb' || 'nba' }}-players-v1-
 
       - name: Auth GCP
         uses: google-github-actions/auth@v2
@@ -58,7 +58,7 @@ jobs:
           FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
           PYTHONIOENCODING: utf-8
           DRY_RUN: "true"
-          CACHE_DIR: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}_players_cache
+          CACHE_DIR: ${{ inputs.liga == 'EUR' && 'eur' || inputs.liga == 'ACB' && 'acb' || 'nba' }}_players_cache
           LEAGUE: ${{ inputs.liga }}
           OUT_FILE: ${{ runner.temp }}/jugadores.txt
           DIAS: ${{ inputs.dias }}
@@ -66,12 +66,13 @@ jobs:
           [[ "$DIAS" =~ ^[0-9]{1,2}$ ]] || { echo "dias inválido"; exit 1; }
           python scripts/ops/nba_players_live.py
 
+      # ACB: la caché solo la escribe acb-players-load (aquí no se baja nada).
       - name: Guardar caché
-        if: ${{ always() }}
+        if: ${{ always() && inputs.liga != 'ACB' }}
         uses: actions/cache/save@v4
         with:
-          path: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}_players_cache
-          key: ${{ inputs.liga == 'EUR' && 'eur' || 'nba' }}-players-v1-${{ github.run_id }}
+          path: ${{ inputs.liga == 'EUR' && 'eur' || inputs.liga == 'ACB' && 'acb' || 'nba' }}_players_cache
+          key: ${{ inputs.liga == 'EUR' && 'eur' || inputs.liga == 'ACB' && 'acb' || 'nba' }}-players-v1-${{ github.run_id }}
 
       - name: Cifrar
         if: ${{ always() }}

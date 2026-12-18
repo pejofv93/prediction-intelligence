@@ -63,7 +63,7 @@ DIV_ORDER = ("SP1", "SP2", "E0", "I1", "D1", "F1", "P1", "N1", "WLF", "WSL", "WF
 UEFA_NAMES = {"CL": "Champions League", "EL": "Europa League", "ECL": "Conference League"}
 # Baloncesto (bp-v1): sus estadísticas y el nombre de la liga si la ficha no lo trae.
 BASKET_STATS = (("pts", "Puntos"), ("reb", "Rebotes"), ("ast", "Asistencias"), ("fg3m", "Triples"))
-BASKET_NAMES = {"EUR": "Euroliga", "NBA": "NBA"}
+BASKET_NAMES = {"EUR": "Euroliga", "NBA": "NBA", "ACB": "ACB"}
 # NBA: el resumen lee las fichas de baloncesto hasta estas horas después del fin del día de Madrid
 # (los partidos de la noche de EE. UU. empiezan entre las 00:00 y las ~05:00 UTC).
 NBA_NIGHT_H = 12
@@ -294,8 +294,8 @@ def match_block(p: dict, pills: list[dict] | None = None, all_markets: Optional[
         pp_pill = pick_player_pill(p.get("player_pill"), every)
         if pp_pill:
             out.append(player_pill_html(pp_pill))
-    # Píldora de jugador de la NBA y de la Euroliga (np-v1): la añade el runner a la ficha; como mucho 1
-    # por partido. La ACB no tiene (sin box score por jugador): nunca lleva np_pill.
+    # Píldora de jugador de la NBA, la Euroliga y la ACB (np-v1): la añade el runner a la ficha; como
+    # mucho 1 por partido. ACB desde el 18-dic (allsportsapi2), en cuanto exista np-v1-ACB_backtest.
     np_pill = pick_player_pill(p.get("np_pill"), every) if is_basket(p) else None
     if np_pill:
         out.append(np_pill_html(np_pill))

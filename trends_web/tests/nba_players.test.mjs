@@ -43,6 +43,16 @@ test("Euroliga: misma tabla, sin lesionados de ESPN (no hay parte) y con aviso d
   assert.ok(!t.includes("lesionados de ESPN") && t.includes("sin parte de lesionados"));
 });
 
+test("ACB: como la Euroliga (sin lesionados) y ⭐ medida desde 2025/26", () => {
+  const m = { group: "basket", div: "ACB", home: "Zorros", away: "Lobos", np_players: { home: [], away: [row("Ana Uno")] } };
+  const t = texts(api.playerSection(m)).join("|");
+  assert.ok(t.includes("Pts") && t.includes("Ana Uno · 34'") && t.includes("+23,5 · 53 %"));
+  assert.ok(!t.includes("lesionados de ESPN") && t.includes("sin parte de lesionados"));
+  assert.ok(t.includes("(2025/26 a la actual)") && !t.includes("2024/25"));
+  const eur = texts(api.playerSection({ ...m, div: "EUR" })).join("|");
+  assert.ok(eur.includes("(2024/25 a la actual)"));
+});
+
 test("NBA sin np_players: sin sección; el fútbol sigue leyendo pp_players", () => {
   assert.equal(api.playerSection({ group: "basket", home: "A", away: "B" }), null);
   assert.equal(api.playerSection({ group: "basket", home: "A", away: "B", pp_players: { home: [row("X")] } }), null);

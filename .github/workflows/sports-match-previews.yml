@@ -302,3 +302,46 @@ jobs:
         with:
           path: eur_players_cache
           key: eur-players-v1-${{ github.run_id }}
+
+  acb_players:
+    # Jugadores de la ACB (np-v1, LEAGUE=ACB, 18-dic): como el de la Euroliga, sin lesionados. Aquí no
+    # se pide nada a allsportsapi2: lee la caché acb-players-v1- que llena acb-players-load (06:50 UTC,
+    # con lo que sobra de la cuota tras la recogida de Europa) y no la guarda (solo la escribe el
+    # cargador). Equipos de la ficha (Highlightly) y del historial (Sofascore) unidos por nombre.
+    # Sin match_preview_metrics/np-v1-ACB_backtest no escribe nada (apagado). No bloquea la pasada.
+    needs: trigger
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.programado == 'true') }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx scipy
+
+      - name: Caché de jugadores de la ACB (solo lectura)
+        uses: actions/cache/restore@v4
+        with:
+          path: acb_players_cache
+          key: acb-players-v1-${{ github.run_id }}
+          restore-keys: acb-players-v1-
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Jugadores de la ACB (escribe solo los campos np_* de las fichas)
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          DRY_RUN: "false"
+          LEAGUE: ACB
+          CACHE_DIR: acb_players_cache
+        run: python scripts/ops/nba_players_live.py

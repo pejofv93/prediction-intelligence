@@ -199,7 +199,7 @@ const PP_MARKETS = ["shots_player", "sot_player", "off_player", "goals_player", 
 const PP_MK_SHORT = { shots_player: "Rem", sot_player: "Puerta", off_player: "Fuera", goals_player: "Goles", assists_player: "Asist",
                       ga_player: "G+A", cards_player: "Tarjeta", fouls_c_player: "Faltas", fouls_d_player: "Faltas rec.",
                       saves_player: "Paradas" };
-// Jugadores de la NBA y de la Euroliga (np-v1, np_players): puntos, rebotes, asistencias y triples.
+// Jugadores de la NBA, la Euroliga y la ACB (np-v1, np_players): puntos, rebotes, asistencias y triples.
 const NP_MARKETS = ["pts_player", "reb_player", "ast_player", "fg3m_player"];
 const NP_MK_SHORT = { pts_player: "Pts", reb_player: "Reb", ast_player: "Asist", fg3m_player: "Triples" };
 // Baloncesto (bp-v1, match_previews_basket): sus propias estadísticas, en este orden.
@@ -483,7 +483,7 @@ function playerSection(m) {
     el("div", { class: "pp-head" },
       el("h2", { text: "Jugadores" }),
       el("span", { class: "muted", text: nba
-        ? "⭐ = ventaja medida en backtest (2024/25 a la actual) · minutos esperados · línea con el % de más más cercano " +
+        ? `⭐ = ventaja medida en backtest (${m.div === "ACB" ? "2025/26" : "2024/25"} a la actual) · minutos esperados · línea con el % de más más cercano ` +
           "al 50 % · " + (m.div === "NBA"
             ? "fuera los lesionados de ESPN; «duda» = día a día (sin ⭐)"
             : "sin parte de lesionados: mira la fecha de su último partido") + " · media al pasar el cursor"

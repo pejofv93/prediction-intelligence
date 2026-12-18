@@ -1,6 +1,10 @@
-"""Sección Jugadores (np-v1) de las fichas de la NBA y de la Euroliga (LEAGUE=NBA|EUR), calculada en
-el runner de GitHub Actions. Euroliga (10-dic): sin listado de lesionados (no hay fuente); la fecha del
+"""Sección Jugadores (np-v1) de las fichas de la NBA, la Euroliga y la ACB (LEAGUE=NBA|EUR|ACB), calculada
+en el runner de GitHub Actions. Euroliga (10-dic): sin listado de lesionados (no hay fuente); la fecha del
 último partido de cada jugador lo deja ver.
+ACB (18-dic): como la Euroliga, sin lesionados. Aquí NO se pide nada a allsportsapi2: el historial
+lo baja acb_players_load.py (06:50 UTC, con lo que sobra de la cuota) a la caché acb-players-v1-.
+Equipos: la ficha lleva el de Highlightly y el historial el de Sofascore → se unen por nombre
+(nba_player_preview.acb_team_key).
 
 Decisión del usuario (10-dic): el historial de jugadores NO va a Google Cloud (Firestore ya pasa de la
 cuota gratuita): vive en la caché de GitHub Actions (la misma del backtest, CACHE_DIR). En cada pasada:
@@ -81,9 +85,14 @@ def compute_sections(records: list[dict], fichas: list[tuple[str, dict]], phi: d
     hist = npp.history_from(records)
     disp = npp.FixedPhi(phi)
     ids = npp.team_ids(records)
+    acb_ids = npp.acb_team_ids(records)
     out = {}
     for fid, f in fichas:
-        h, a = ids.get(f.get("home_code")), ids.get(f.get("away_code"))
+        if (f.get("league") or f.get("div")) == "ACB":
+            # La ficha lleva el equipo de Highlightly y el historial el de Sofascore: se unen por nombre.
+            h, a = acb_ids.get(npp.acb_team_key(f.get("home_team"))), acb_ids.get(npp.acb_team_key(f.get("away_team")))
+        else:
+            h, a = ids.get(f.get("home_code")), ids.get(f.get("away_code"))
         if h is None or a is None:
             counts["equipo sin id en la caché"] += 1
             continue
@@ -97,6 +106,9 @@ def compute_sections(records: list[dict], fichas: list[tuple[str, dict]], phi: d
 
 
 def cur_season(league: str, now: datetime) -> str:
+    if league == "ACB":
+        from collectors import highlightly_basket as hb
+        return hb.season_code(hb.current_season(now.date()))
     if league == "EUR":
         from collectors.basketball_collector import _eur_season_code
         return _eur_season_code(now)
@@ -128,12 +140,16 @@ def main() -> int:
     records = []
     for s in seasons:
         records += list(nb.fill(league, cache, s, deadline, req).values())
-    print(f"Peticiones ({league}, box scores): {dict(req)} · partidos en caché {len(records)}")
+    print(f"Peticiones ({league}, box scores): {dict(req)} · partidos en caché {len(records)}"
+          + (" (ACB: aquí 0 peticiones; la caché la llena acb-players-load)" if league == "ACB" else ""))
 
     if bt:
         phi, labels = bt.get("phi") or {}, bt.get("labels") or {}
         print(f"Etiquetas y φ del backtest guardado ({bt.get('computed_at', '?')[:10]})")
     else:
+        if league == "ACB" and nb.acb_pending(cache, now):
+            print(f"Sin backtest guardado y recarga de la ACB sin terminar ({nb.acb_pending(cache, now)}): nada que probar.")
+            return 0
         print("Sin backtest guardado: se calcula en memoria con la caché (prueba sin escribir)")
         allrec = []
         for s in npp.seasons_of(league)["all"]:
