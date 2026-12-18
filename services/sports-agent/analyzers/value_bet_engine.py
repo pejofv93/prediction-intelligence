@@ -574,13 +574,18 @@ def _has_upcoming_matches_for_league(league_code: str, within_hours: int) -> boo
         from google.cloud.firestore_v1.base_query import FieldFilter
         now = datetime.now(timezone.utc)
         cutoff = now + timedelta(hours=within_hours)
-        docs = col("upcoming_matches").where(
-            filter=FieldFilter("league", "==", league_code)
-        ).where(
-            filter=FieldFilter("status", "in", ["SCHEDULED", "TIMED"])
-        ).stream()
-        for doc in docs:
-            match_date_str = doc.to_dict().get("match_date", "")
+        # Dentro de una pasada de analyze, de su única lectura de upcoming_matches (18-dic, cuota gratis
+        # de Firestore); fuera, la consulta de siempre.
+        from analyzers.analyze_pass_cache import upcoming_for_league
+        rows = upcoming_for_league(league_code)
+        if rows is None:
+            rows = (doc.to_dict() for doc in col("upcoming_matches").where(
+                filter=FieldFilter("league", "==", league_code)
+            ).where(
+                filter=FieldFilter("status", "in", ["SCHEDULED", "TIMED"])
+            ).stream())
+        for row in rows:
+            match_date_str = row.get("match_date", "")
             if not match_date_str:
                 continue
             try:
@@ -2149,6 +2154,13 @@ def _get_table_position(team_id: int | str | None, league: str) -> int | None:
     key = f"{league}_{team_id}"
     if key in _STANDINGS_CACHE:
         return _STANDINGS_CACHE[key]
+    # Dentro de una pasada de analyze también se recuerda el «no hay dato» (18-dic, cuota gratis de
+    # Firestore: una consulta sin resultados se cobra como una lectura).
+    from analyzers.analyze_pass_cache import current as _pass_cache
+    _pc = _pass_cache()
+    if _pc is not None and key in _pc.table_pos:
+        _pc.hits["standings_position"] += 1
+        return _pc.table_pos[key]
     try:
         docs = list(
             col("standings")
@@ -2161,6 +2173,8 @@ def _get_table_position(team_id: int | str | None, league: str) -> int | None:
             if pos:
                 _STANDINGS_CACHE[key] = int(pos)
                 return int(pos)
+        if _pc is not None:
+            _pc.table_pos[key] = None
     except Exception as e:
         logger.debug("_get_table_position(%s, %s): %s", team_id, league, e)
     return None
@@ -2339,9 +2353,14 @@ async def generate_signal(enriched_match: dict) -> list[dict]:
     # Si faltan nombres o liga (docs enriquecidos antes del fix), leerlos de upcoming_matches
     if not home_team or not away_team or not league:
         try:
-            um_doc = col("upcoming_matches").document(match_id).get()
-            if um_doc.exists:
-                um = um_doc.to_dict()
+            # De la lectura de upcoming_matches de la pasada si está ahí (18-dic); si no, por id.
+            from analyzers.analyze_pass_cache import current as _pass_cache_um
+            _pc_um = _pass_cache_um()
+            um = _pc_um.upcoming_by_id(match_id) if _pc_um is not None else None
+            if um is None:
+                um_doc = col("upcoming_matches").document(match_id).get()
+                um = um_doc.to_dict() if um_doc.exists else None
+            if um is not None:
                 home_team = home_team or um.get("home_team", str(enriched_match.get("home_team_id", "")))
                 away_team = away_team or um.get("away_team", str(enriched_match.get("away_team_id", "")))
                 league = league or um.get("league", "")
@@ -2453,7 +2472,9 @@ async def generate_signal(enriched_match: dict) -> list[dict]:
     # No se descarta la señal: se penaliza/bonifica la confianza.
     _standings_confidence_adj = 1.0
     try:
-        _standings_doc = col("standings").document(league).get()
+        # Una lectura por liga y pasada de analyze (antes, una por partido); fuera de una pasada, por id.
+        from analyzers.analyze_pass_cache import get_doc as _pass_get_doc
+        _standings_doc = _pass_get_doc("standings", league)
         if _standings_doc.exists:
             _standings = _standings_doc.to_dict().get("teams", {})
             _home_standing = _standings.get(str(enriched_match.get("home_team_id", home_team)), {})

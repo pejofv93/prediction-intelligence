@@ -706,10 +706,15 @@ async def generate_basketball_signals(game: dict, weights_version: int = 0) -> l
 
     # Leer stats de Firestore
     try:
+        # Dentro de una pasada de analyze, cada equipo se lee una vez (18-dic, cuota gratis de Firestore:
+        # un equipo juega varios partidos en la ventana de 7 días). El hilo no hereda el contexto: la
+        # caché de la pasada se toma aquí.
+        from analyzers.analyze_pass_cache import current as _pass_cache, get_doc as _pass_get_doc
+        _pc = _pass_cache()
         loop = asyncio.get_event_loop()
         hd, ad = await asyncio.gather(
-            loop.run_in_executor(None, lambda: col("team_stats").document(f"bball_{home_id}").get()),
-            loop.run_in_executor(None, lambda: col("team_stats").document(f"bball_{away_id}").get()),
+            loop.run_in_executor(None, lambda: _pass_get_doc("team_stats", f"bball_{home_id}", _pc)),
+            loop.run_in_executor(None, lambda: _pass_get_doc("team_stats", f"bball_{away_id}", _pc)),
         )
         home_stats = hd.to_dict() if hd.exists else {}
         away_stats = ad.to_dict() if ad.exists else {}

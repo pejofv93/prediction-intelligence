@@ -435,6 +435,14 @@ async def _load_team_stats(league: str, home_team: str, away_team: str) -> tuple
     loop = asyncio.get_event_loop()
     h_id = f"{league}_{slugify(home_team)}"
     a_id = f"{league}_{slugify(away_team)}"
+    # Dentro de una pasada de analyze, por la copia incremental de team_corner_stats (18-dic, cuota gratis
+    # de Firestore; ver analyzers/analyze_pass_cache.py). Sin pasada o si la copia falla, por documento.
+    from analyzers.analyze_pass_cache import current as _pass_cache
+    _pc = _pass_cache()
+    _copy = await loop.run_in_executor(None, _pc.corner_stats) if _pc is not None else None
+    if _copy is not None:
+        import copy as _copy_mod
+        return (_copy_mod.deepcopy(_copy.get(h_id) or {}), _copy_mod.deepcopy(_copy.get(a_id) or {}))
     home_stats, away_stats = await asyncio.gather(
         loop.run_in_executor(None, _get, h_id),
         loop.run_in_executor(None, _get, a_id),

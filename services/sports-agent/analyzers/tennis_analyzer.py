@@ -456,10 +456,14 @@ async def generate_tennis_signals(match: dict, weights_version: int = 0) -> list
 
     # Leer stats de Firestore
     try:
+        # Dentro de una pasada de analyze, cada jugador se lee una vez (18-dic, cuota gratis de Firestore).
+        # El hilo no hereda el contexto: la caché de la pasada se toma aquí.
+        from analyzers.analyze_pass_cache import current as _pass_cache, get_doc as _pass_get_doc
+        _pc = _pass_cache()
         loop = asyncio.get_event_loop()
         p1_doc, p2_doc = await asyncio.gather(
-            loop.run_in_executor(None, lambda: col("team_stats").document(home_id).get()),
-            loop.run_in_executor(None, lambda: col("team_stats").document(away_id).get()),
+            loop.run_in_executor(None, lambda: _pass_get_doc("team_stats", home_id, _pc)),
+            loop.run_in_executor(None, lambda: _pass_get_doc("team_stats", away_id, _pc)),
         )
         p1_stats = p1_doc.to_dict() if p1_doc.exists else {}
         p2_stats = p2_doc.to_dict() if p2_doc.exists else {}

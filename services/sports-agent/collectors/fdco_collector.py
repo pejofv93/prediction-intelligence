@@ -204,6 +204,7 @@ async def collect_and_save(league_code: str, season_year: int = 2025) -> int:
     Devuelve número de equipos guardados.
     """
     from shared.firestore_client import col
+    from analyzers.match_preview_docs_cache import STAMP, stamp_now
 
     rows = await fetch_league_csv(league_code, season_year)
     if not rows:
@@ -223,6 +224,9 @@ async def collect_and_save(league_code: str, season_year: int = 2025) -> int:
                 "season": season_year,
                 "updated_at": now,
                 **stats,
+                # Sello de carga: la copia incremental de analyze (analyze_pass_cache) lee solo lo escrito
+                # desde la pasada anterior (18-dic, cuota gratis de Firestore). Único escritor de la colección.
+                STAMP: stamp_now(),
             })
             saved += 1
         except Exception:

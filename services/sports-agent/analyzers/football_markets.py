@@ -75,13 +75,18 @@ def _has_upcoming_matches_for_league(league_code: str, within_hours: int) -> boo
         from shared.firestore_client import col
         now = datetime.now(timezone.utc)
         cutoff = now + timedelta(hours=within_hours)
-        docs = col("upcoming_matches").where(
-            filter=FieldFilter("league", "==", league_code)
-        ).where(
-            filter=FieldFilter("status", "in", ["SCHEDULED", "TIMED"])
-        ).stream()
-        for doc in docs:
-            match_date_str = doc.to_dict().get("match_date", "")
+        # Dentro de una pasada de analyze, de su única lectura de upcoming_matches (18-dic, cuota gratis
+        # de Firestore); fuera, la consulta de siempre.
+        from analyzers.analyze_pass_cache import upcoming_for_league
+        rows = upcoming_for_league(league_code)
+        if rows is None:
+            rows = (doc.to_dict() for doc in col("upcoming_matches").where(
+                filter=FieldFilter("league", "==", league_code)
+            ).where(
+                filter=FieldFilter("status", "in", ["SCHEDULED", "TIMED"])
+            ).stream())
+        for row in rows:
+            match_date_str = row.get("match_date", "")
             if not match_date_str:
                 continue
             try:

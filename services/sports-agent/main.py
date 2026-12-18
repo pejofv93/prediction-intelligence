@@ -2241,7 +2241,19 @@ async def _bg_analyze() -> None:
     """
     Pipeline de analisis:
     Lee enriched_matches SCHEDULED → genera senales de value bet → escribe predictions.
+    Con la caché de la pasada (analyzers/analyze_pass_cache, 18-dic, cuota gratis de Firestore):
+    upcoming_matches se lee una vez, los documentos por id repetidos una vez y team_corner_stats por
+    la copia incremental.
     """
+    from analyzers import analyze_pass_cache as _apc
+    _token = _apc.begin()
+    try:
+        await _bg_analyze_pass()
+    finally:
+        _apc.end(_token)
+
+
+async def _bg_analyze_pass() -> None:
     try:
         if _status["last_enrich"] is None:
             logger.warning(
@@ -2273,6 +2285,11 @@ async def _bg_analyze() -> None:
                     .where(filter=FieldFilter("status", "in", ["SCHEDULED", "TIMED"]))
                     .stream()
             )
+            # La única lectura de upcoming_matches de la pasada: de aquí salen también la guarda de
+            # cuotas por liga y los torneos de tenis del pre-fetch (analyze_pass_cache).
+            from analyzers.analyze_pass_cache import current as _apc_current
+            if _apc_current() is not None:
+                _apc_current().set_upcoming(upcoming_docs_raw)
             # Solo IDs de partidos en las próximas 24h
             upcoming_ids_48h: set[str] = set()
             for d in upcoming_docs_raw:
@@ -2335,18 +2352,25 @@ async def _bg_analyze() -> None:
 
             # Torneos de tenis con partidos programados
             try:
-                _tennis_raw = list(
-                    col("upcoming_matches")
-                    .where(filter=FieldFilter("sport", "==", "tennis"))
-                    .where(filter=FieldFilter("status", "in", ["SCHEDULED", "TIMED"]))
-                    .limit(100)
-                    .stream()
-                )
+                # De la lectura de upcoming_matches de la pasada (mismo filtro y tope que la consulta
+                # de antes: sport == tennis, SCHEDULED/TIMED, 100 por orden de id).
+                from analyzers.analyze_pass_cache import current as _apc_cur, TENNIS_PREFETCH_LIMIT
+                _pc_t = _apc_cur()
+                if _pc_t is not None and _pc_t.upcoming is not None:
+                    _tennis_rows = _pc_t.upcoming_docs(sport="tennis")[:TENNIS_PREFETCH_LIMIT]
+                else:
+                    _tennis_rows = [d.to_dict() for d in (
+                        col("upcoming_matches")
+                        .where(filter=FieldFilter("sport", "==", "tennis"))
+                        .where(filter=FieldFilter("status", "in", ["SCHEDULED", "TIMED"]))
+                        .limit(TENNIS_PREFETCH_LIMIT)
+                        .stream()
+                    )]
                 _tennis_sks = {
                     _TENNIS_SPORT_KEYS.get(
-                        d.to_dict().get("tournament", "") or d.to_dict().get("league", "")
+                        d.get("tournament", "") or d.get("league", "")
                     )
-                    for d in _tennis_raw
+                    for d in _tennis_rows
                 } - {None}
             except Exception:
                 _tennis_sks = set()
