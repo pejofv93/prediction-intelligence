@@ -343,6 +343,27 @@ async def enrich_signal_with_context(match: dict, signal: dict, quota_mgr=None) 
     return signal
 
 
+def _motivation_standings_live(team_id, league: str) -> dict | None:
+    """Solo con value_bet_engine.TABLE_POSITION_LIVE: {"position", "total_teams"} desde
+    standings/{liga} (mapa «teams» por str(team_id)); None si falta la liga, el equipo o la posición."""
+    if not team_id or not league:
+        return None
+    try:
+        from analyzers.analyze_pass_cache import get_doc as _pass_get_doc
+        from analyzers.value_bet_engine import _table_position_from_standings
+        snap = _pass_get_doc("standings", league)
+        if not snap.exists:
+            return None
+        teams = (snap.to_dict() or {}).get("teams")
+        pos = _table_position_from_standings(teams, team_id)
+        if pos is None:
+            return None
+        return {"position": pos, "total_teams": len(teams) or 20}
+    except Exception as e:
+        logger.debug("_motivation_standings_live(%s, %s): %s", team_id, league, e)
+        return None
+
+
 async def analyze_motivation(match: dict, signal: dict) -> dict:
     """
     Análisis de motivación basado en standings y calendario.
@@ -365,15 +386,23 @@ async def analyze_motivation(match: dict, signal: dict) -> dict:
             if not team_id:
                 continue
             try:
-                docs = list(
-                    col("standings").where(filter=FieldFilter("team_id", "==", team_id)).limit(1).stream()
-                )
-                if not docs:
+                from analyzers import value_bet_engine as _vbe
+                if _vbe.TABLE_POSITION_LIVE:
+                    # 18-dic: lectura buena, la misma que value_bet_engine (standings/{liga} →
+                    # teams[str(team_id)].position). Detrás del mismo interruptor apagado.
+                    data = _motivation_standings_live(team_id, match.get("league") or "")
+                    docs = [data] if data else []
+                else:
+                    # Lectura de siempre: busca team_id en la raíz de standings, que no lo tiene.
                     docs = list(
-                        col("team_stats").where(filter=FieldFilter("team_id", "==", team_id)).limit(1).stream()
+                        col("standings").where(filter=FieldFilter("team_id", "==", team_id)).limit(1).stream()
                     )
+                    if not docs:
+                        docs = list(
+                            col("team_stats").where(filter=FieldFilter("team_id", "==", team_id)).limit(1).stream()
+                        )
                 if docs:
-                    data = docs[0].to_dict() or {}
+                    data = docs[0] if isinstance(docs[0], dict) else (docs[0].to_dict() or {})
                     position = data.get("position") or data.get("rank") or 0
                     total_teams = data.get("total_teams") or 20
 
