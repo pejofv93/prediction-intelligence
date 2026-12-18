@@ -84,9 +84,8 @@ def test_mercados_nuevos_lineas_05_y_porteros(live):
         pill = st._pp_pill(h, names, HL_OF, lab, FX, "2627")
         if pill:
             seen.add(pill["stat"])
-            assert pill["line"] != 0.5 or pill["stat"] == "goals"       # 0,5 solo «marca»
+            assert pill["line"] != 0.5 or pill["stat"] in ("goals", "ga", "cards")   # 0,5: marca, marca o asiste, tarjeta
             assert pill["edge"] is (lab[only] == LABEL_EDGE)
-    assert "ga" not in seen and "cards" not in seen                     # su única línea es 0,5
     assert "saves" in seen                                              # el portero da píldora de paradas
 
 
@@ -164,3 +163,8 @@ def test_pp_load_partido_a_partido_igual_que_todo_junto(monkeypatch, encendido):
 
 def test_interruptor_sigue_apagado():
     assert pp.NEW_MARKETS_LIVE is False
+
+
+def test_linea_05_abierta_a_marca_o_asiste_y_tarjeta():
+    # 18-dic (usuario): «marca o asiste» y «tarjeta» salen en píldora con su línea 0,5, como «marca».
+    assert set(st._PP_PILL_ZERO_HALF_OK) == {"goals", "ga", "cards"}

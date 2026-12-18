@@ -133,12 +133,9 @@ def preview_content(fixture: dict, pred: dict, labels_source: Optional[str],
 _PP_PILL_MIN, _PP_PILL_MAX = 0.60, 0.90
 _PP_MAX_PLAYERS = 5     # jugadores de campo por equipo en la sección web
 _PP_MAX_GK = 1          # + porteros (solo con paradas: mercados nuevos encendidos)
-# Estadísticas cuya línea 0,5 puede salir en píldora («marca»). Regla de siempre: fuera las líneas de
-# 0,5 salvo «marca». «Marca o asiste» (ga) y «Tarjeta» (cards) solo tienen la línea 0,5, así que con
-# esta regla NO dan píldora (salen en la tabla de jugadores de la web con su ⭐ si la tienen). Para que
-# den píldora basta con añadir "ga" y/o "cards" aquí (Telegram ya tiene el texto: «marca o asiste»,
-# «ve tarjeta»).
-_PP_PILL_ZERO_HALF_OK = ("goals",)
+# Estadísticas cuya línea 0,5 puede salir en píldora. Regla: fuera las líneas de 0,5 salvo «marca»;
+# 18-dic (usuario): también «marca o asiste» (ga) y «ve tarjeta» (cards), cuya única línea es 0,5.
+_PP_PILL_ZERO_HALF_OK = ("goals", "ga", "cards")
 
 
 def _pp_team_to_hl(games: list[dict], fx: list[dict]) -> dict:

@@ -146,8 +146,8 @@ PP_NOUN = {"shots": "remates", "sot": "remates a puerta", "off": "remates fuera"
            "goals": "goles", "assists": "asistencias",
            "ga": "goles + asistencias", "cards": "tarjetas", "fouls_c": "faltas cometidas",
            "fouls_d": "faltas recibidas", "saves": "paradas"}
-# Línea 0,5 con texto propio («marca», «da 1+ asistencia»…). Hoy sports-agent solo manda 0,5 de goles
-# (regla «sin 0,5 salvo marca»); «marca o asiste» y «ve tarjeta» quedan listos por si se abren.
+# Línea 0,5 con texto propio («marca», «da 1+ asistencia»…). sports-agent manda 0,5 de goles y, desde el
+# 18-dic, de «marca o asiste» y «ve tarjeta».
 PP_ZERO_HALF = {"goals": "<b>marca</b>", "assists": "da 1+ asistencia",
                 "ga": "<b>marca o asiste</b>", "cards": "<b>ve tarjeta</b>"}
 
