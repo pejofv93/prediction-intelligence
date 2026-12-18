@@ -39,7 +39,14 @@ jobs:
           if [ "$SUITE" = "raiz" ]; then
             python -m pytest -q -p no:cacheprovider tests/
           else
-            cd "services/$SUITE" && python -m pytest -q -p no:cacheprovider
+            cd "services/$SUITE"
+            if [ "$SUITE" = "polymarket-agent" ]; then
+              # web3 6.20 registra un complemento de pytest que ya no importa con el eth_typing actual
+              # (ImportError ContractName): sin autocarga, y pytest-asyncio a mano.
+              PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q -p no:cacheprovider -p pytest_asyncio.plugin
+            else
+              python -m pytest -q -p no:cacheprovider
+            fi
           fi
 
   deploy:
