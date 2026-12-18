@@ -29,7 +29,9 @@ Peticiones:
   2. /api/tournament/{tid}/season/{sid}/matches/last/{página} — 30 partidos por página, con
      marcador y descanso (homeScore.period1). Reanudable por página.
   3. /api/match/{id}/statistics — 1 por partido terminado (periodo ALL → grupos → items: tiros,
-     a puerta, córners, faltas, amarillas, rojas; tarjeta ausente = 0, como cup_stats con las rojas).
+     a puerta, córners, faltas, amarillas, rojas). Tarjeta ausente (sin item, o con un solo lado) =
+     SIN DATO, nunca 0 (decisión del usuario, 18-dic): HY/AY (o HR/AR) vacíos en la fila; el partido
+     se guarda (el resto de estadísticas cuenta) y la lectura lo deja fuera solo de las tarjetas.
      Partido sin descanso en el listado → fuera sin pedir estadísticas. Sin estadísticas → 2 intentos
      en pasadas distintas y fuera.
 Si las 3 primeras peticiones de estadísticas no traen datos utilizables, PARA y lo deja anotado en la
@@ -73,7 +75,7 @@ STAT_KEYS = {"totalShotsOnGoal": ("HS", "AS"), "shotsOnGoal": ("HST", "AST"), "c
              "fouls": ("HF", "AF"), "yellowCards": ("HY", "AY"), "redCards": ("HR", "AR")}
 STAT_NAMES = {"total shots": "totalShotsOnGoal", "shots on target": "shotsOnGoal", "corner kicks": "cornerKicks",
               "fouls": "fouls", "yellow cards": "yellowCards", "red cards": "redCards"}
-CARD_KEYS = ("yellowCards", "redCards")     # ausente = 0 (Sofascore no manda el item cuando es 0)
+CARD_KEYS = ("yellowCards", "redCards")     # ausente = sin dato (columnas vacías), nunca 0
 _EVENT_KEYS = ("id", "status", "homeTeam", "awayTeam", "homeScore", "awayScore", "startTimestamp")
 
 
@@ -177,16 +179,20 @@ def row_from_allsports(ev: dict, stats_data: dict | None) -> tuple[dict | None, 
     st = stats_from_response(stats_data)
     if not st:
         return None, "sin_estadisticas"
-    for k in CARD_KEYS:
-        st.setdefault(k, (0, 0))
-    if any(k not in st for k in STAT_KEYS):
+    if any(k not in st for k in STAT_KEYS if k not in CARD_KEYS):
         return None, "estadisticas_incompletas"
     row = {"Date": datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%d/%m/%Y"),
            "HomeTeam": home, "AwayTeam": away, "FTHG": int(ft[0]), "FTAG": int(ft[1]),
            "HTHG": int(hs["period1"]), "HTAG": int(as_["period1"])}
     for k, (ch, ca) in STAT_KEYS.items():
-        row[ch], row[ca] = st[k]
+        # Tarjetas sin dato (o con un solo lado): las dos columnas vacías, nunca 0
+        row[ch], row[ca] = st[k] if k in st else ("", "")
     return row, None
+
+
+def cards_missing(row: dict) -> bool:
+    """La fila no tiene el dato completo de amarillas o de rojas (columnas vacías)."""
+    return any(row.get(c) in ("", None) for c in ("HY", "AY", "HR", "AR"))
 
 
 # ── Estado ─────────────────────────────────────────────────────────────────────
@@ -305,6 +311,8 @@ def fill_stats(api: Api, cache: str, div: str, st: dict, probe: dict, counters: 
         if row is not None:
             st["rows"][k] = row
             st["attempts"].pop(k, None)
+            if cards_missing(row):
+                counters["sin dato de tarjetas"] += 1
             if not probe["verified"]:
                 probe["verified"] = True
                 _save(cache, "probe", probe)
@@ -379,6 +387,7 @@ def run(api: Api, cache: str, now: datetime, counters: Counter, dry_run: bool = 
         fin = sum(1 for e in st["events"].values() if (e.get("status") or {}).get("type") == "finished")
         out[f"{div} {code}"] = {"temporada": st.get("season_name"), "terminados listados": fin,
                                 "cargados": len(st["rows"]), "pendientes": len(pending(st)),
+                                "sin dato de tarjetas": sum(1 for r in st["rows"].values() if cards_missing(r)),
                                 "sin estadísticas": len(st["skipped"]), "sin descanso": len(st["no_ht"]),
                                 "listado completo": bool(st["listing_complete"]), "cargada": loaded(st),
                                 "peticiones": counters.get(f"{div} peticiones", 0), "guardado": saved}

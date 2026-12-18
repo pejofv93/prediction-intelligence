@@ -145,15 +145,41 @@ def _parse_date(raw: str) -> Optional[str]:
 # ── Fila CSV → dos filas equipo-partido ────────────────────────────────────────
 
 _REQUIRED = ("FTHG", "FTAG", "HS", "AS", "HST", "AST", "HF", "AF", "HC", "AC", "HY", "AY", "HR", "AR")
+_CARD_COLS = ("HY", "AY", "HR", "AR")
+
+
+def _is_extra_div(div: str) -> bool:
+    """Ligas extra del almacén extra_league_csv (ESPN / allsportsapi2), no de football-data."""
+    from collectors.extra_league_csv import EXTRA_DIVS
+    return div in EXTRA_DIVS
+
+
+def _add_opt(a: Optional[int], b: Optional[int]) -> Optional[int]:
+    return None if a is None or b is None else a + b
 
 
 def team_rows_from_csv_row(row: dict, div: str, season: str) -> list[dict]:
-    """Devuelve [fila_local, fila_visitante] o [] si el partido no tiene stats completas."""
+    """Devuelve [fila_local, fila_visitante] o [] si el partido no tiene stats completas.
+    Ligas extra (EXTRA_DIVS, 18-dic, decisión del usuario): amarillas o rojas sin dato (HY/AY/HR/AR
+    vacíos) NO descartan el partido ni cuentan 0: yellows_*/reds_* del tipo que falte y cards_*,
+    cards_total = None, con cards_missing=True; el resto de la fila es normal (el partido sale solo de
+    las tarjetas, como fouls = None en F2/B1/G1). Las divisiones de football-data no cambian."""
     home = (row.get("HomeTeam") or "").strip()
     away = (row.get("AwayTeam") or "").strip()
     match_date = _parse_date(row.get("Date", ""))
     vals = {k: _int(row.get(k)) for k in _REQUIRED}
-    if not home or not away or not match_date or any(v is None for v in vals.values()):
+    if not home or not away or not match_date:
+        return []
+    cards_missing = False
+    if _is_extra_div(div):
+        if any(vals[k] is None for k in _REQUIRED if k not in _CARD_COLS):
+            return []
+        # Un tipo de tarjeta con un solo lado = sin dato en los dos (tarjetas del partido incompletas)
+        for a, b in (("HY", "AY"), ("HR", "AR")):
+            if vals[a] is None or vals[b] is None:
+                vals[a] = vals[b] = None
+                cards_missing = True
+    elif any(v is None for v in vals.values()):
         return []
 
     fouls_are_fouls = div not in _FREE_KICKS_NOT_FOULS
@@ -171,8 +197,12 @@ def team_rows_from_csv_row(row: dict, div: str, season: str) -> list[dict]:
         goals_against = vals[f"FT{op}G"]
         opp_sot = vals[f"{op}ST"]
         raw_saves = opp_sot - goals_against
-        cards_for = vals[f"{me}Y"] + vals[f"{me}R"]
-        cards_against = vals[f"{op}Y"] + vals[f"{op}R"]
+        if cards_missing:
+            cards_for = _add_opt(vals[f"{me}Y"], vals[f"{me}R"])
+            cards_against = _add_opt(vals[f"{op}Y"], vals[f"{op}R"])
+        else:
+            cards_for = vals[f"{me}Y"] + vals[f"{me}R"]
+            cards_against = vals[f"{op}Y"] + vals[f"{op}R"]
         fouls_for = vals[f"{me}F"] if fouls_are_fouls else None
         fouls_against = vals[f"{op}F"] if fouls_are_fouls else None
         out.append({
@@ -188,7 +218,7 @@ def team_rows_from_csv_row(row: dict, div: str, season: str) -> list[dict]:
             "reds_for": vals[f"{me}R"], "reds_against": vals[f"{op}R"],
             "cards_for": cards_for, "cards_against": cards_against,
             "corners_total": vals["HC"] + vals["AC"],
-            "cards_total": cards_for + cards_against,
+            "cards_total": _add_opt(cards_for, cards_against) if cards_missing else cards_for + cards_against,
             "fouls_total": (vals["HF"] + vals["AF"]) if fouls_are_fouls else None,
             "shots_total": vals["HS"] + vals["AS"],
             "sot_total": vals["HST"] + vals["AST"],
@@ -199,6 +229,7 @@ def team_rows_from_csv_row(row: dict, div: str, season: str) -> list[dict]:
             "cards_convention": ("second_yellow_excluded_from_yellows"
                                  if div in _SECOND_YELLOW_EXCLUDED else "second_yellow_counts_yellow_plus_red"),
             "fouls_note": None if fouls_are_fouls else "free_kicks_conceded_not_fouls",
+            **({"cards_missing": True} if cards_missing else {}),
         })
     return out
 

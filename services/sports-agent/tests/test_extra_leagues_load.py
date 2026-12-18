@@ -96,8 +96,9 @@ def test_espn_summary_a_fila():
                    "AF": 16, "HY": 1, "AY": 0, "HR": 0, "AR": 0}
     assert es.row_from_summary(_summary(completed=False)) == (None, "no_terminado")
     assert es.row_from_summary(_summary(ls=None)) == (None, "sin_descanso")
-    sin_roja = {k: v for k, v in _ESPN_STATS.items() if k != "redCards"}
-    assert es.row_from_summary(_summary(stats=sin_roja)) == (None, "sin_estadisticas")
+    # Solo falta otra estadística (no tarjetas): fuera, como antes
+    sin_faltas = {k: v for k, v in _ESPN_STATS.items() if k != "foulsCommitted"}
+    assert es.row_from_summary(_summary(stats=sin_faltas)) == (None, "sin_estadisticas")
     ceros = {k: 0 for k in _ESPN_STATS}
     assert es.row_from_summary(_summary(stats=ceros)) == (None, "estadisticas_a_cero")
     assert es.row_from_summary({}) == (None, "sin_cabecera")
@@ -277,9 +278,12 @@ def test_allsports_evento_y_estadisticas_a_fila():
     assert why is None
     assert row == {"Date": "06/12/2025", "HomeTeam": "Universitatea Craiova", "AwayTeam": "FCSB", "FTHG": 2,
                    "FTAG": 1, "HTHG": 1, "HTAG": 0, "HS": 14, "AS": 9, "HST": 5, "AST": 2, "HC": 6, "AC": 3,
-                   "HF": 12, "AF": 15, "HY": 2, "AY": 3, "HR": 0, "AR": 0}       # roja ausente = 0
-    assert xa.row_from_allsports(_ev(9), _stats(red=True))[0]["AR"] == 1
-    assert xa.row_from_allsports(_ev(9), _stats(yellow=False))[0]["HY"] == 0
+                   "HF": 12, "AF": 15, "HY": 2, "AY": 3, "HR": "", "AR": ""}     # roja ausente = sin dato
+    assert xa.cards_missing(row)
+    full = xa.row_from_allsports(_ev(9), _stats(red=True))[0]
+    assert (full["HR"], full["AR"]) == (0, 1) and not xa.cards_missing(full)
+    r = xa.row_from_allsports(_ev(9), _stats(yellow=False, red=True))[0]
+    assert (r["HY"], r["AY"], r["HR"], r["AR"]) == ("", "", 0, 1)
     assert xa.row_from_allsports(_ev(9, normaltime=(1, 1)), _stats())[0]["FTAG"] == 1
     assert xa.row_from_allsports(_ev(9), _stats(fouls=False)) == (None, "estadisticas_incompletas")
     assert xa.row_from_allsports(_ev(9, p1=None), _stats()) == (None, "sin_descanso")
@@ -505,3 +509,65 @@ def test_sin_firestore_ni_shared():
             elif isinstance(node, ast.ImportFrom):
                 mods.add((node.module or "").split(".")[0])
         assert not mods & {"shared", "google", "firebase_admin"}
+
+
+# ── Tarjetas sin dato (decisión del usuario, 18-dic): vacío, nunca 0 ───────────
+
+def test_espn_tarjetas_ausentes_son_vacio_no_cero():
+    # Sin roja en los dos lados: el partido se guarda, HR/AR vacíos, el resto igual
+    sin_roja = {k: v for k, v in _ESPN_STATS.items() if k != "redCards"}
+    row, why = es.row_from_summary(_summary(stats=sin_roja))
+    assert why is None and (row["HR"], row["AR"]) == ("", "") and (row["HY"], row["AY"]) == (1, 0)
+    assert (row["HF"], row["HC"], row["HS"]) == (17, 6, 23) and es.cards_missing(row)
+    # 0 explícito de ESPN (displayValue "0") = 0, no ausente
+    full, _ = es.row_from_summary(_summary())
+    assert (full["HR"], full["AY"]) == (0, 0) and not es.cards_missing(full)
+    # Amarilla solo en un lado: las dos vacías
+    s = _summary()
+    away = s["boxscore"]["teams"][1]
+    away["statistics"] = [x for x in away["statistics"] if x["name"] != "yellowCards"]
+    row, why = es.row_from_summary(s)
+    assert why is None and (row["HY"], row["AY"]) == ("", "") and (row["HR"], row["AR"]) == (0, 0)
+    # Valor vacío o no numérico = ausente
+    s = _summary()
+    for t in s["boxscore"]["teams"]:
+        for x in t["statistics"]:
+            if x["name"] == "redCards":
+                x["displayValue"] = ""
+    row, _ = es.row_from_summary(s)
+    assert (row["HR"], row["AR"]) == ("", "")
+
+
+def test_espn_cuenta_sin_dato_de_tarjetas(tmp_path):
+    sin_amarilla = {k: v for k, v in _ESPN_STATS.items() if k != "yellowCards"}
+    datos = {"1": _summary(stats=sin_amarilla), "2": _summary()}
+
+    class _C:
+        def get(self, url):
+            return _R(200, datos[url.rsplit("=", 1)[1]])
+    c = Counter()
+    st = es.load_state(str(tmp_path), "DK1", "2627")
+    st["events"] = {"1": True, "2": True}
+    es.fill_summaries(es.Http(_C(), 10, c, sleep=lambda s: None), "DK1", st, c)
+    assert len(st["rows"]) == 2 and c["DK1 sin dato de tarjetas"] == 1
+    assert st["rows"]["1"]["HY"] == "" and st["rows"]["2"]["HY"] == 1
+
+
+def test_allsports_tarjetas_de_un_solo_lado_y_log(tmp_path, store):
+    st = _stats(red=True)
+    for g in st["statistics"][0]["groups"]:
+        for it in g["statisticsItems"]:
+            if it["key"] == "yellowCards":
+                it["awayValue"] = it["away"] = None
+    row, why = xa.row_from_allsports(_ev(9), st)
+    assert why is None and (row["HY"], row["AY"]) == ("", "") and (row["HR"], row["AR"]) == (0, 1)
+    # Sin ningún item de tarjetas: el partido sigue entrando (el resto cuenta)
+    row, why = xa.row_from_allsports(_ev(9), _stats(yellow=False))
+    assert why is None and all(row[c] == "" for c in ("HY", "AY", "HR", "AR")) and row["HF"] == 12
+    # Pasada: _stats() del simulado no trae rojas → todos "sin dato de tarjetas" (en el log y por liga)
+    client = _Fake(remaining=1000, n_per_league=3)
+    api, out, c = _xa_run(tmp_path, client, max_req=1 + 1 + 3)
+    assert c["sin dato de tarjetas"] == 3 and out["RO1 2627"]["sin dato de tarjetas"] == 3
+    assert store.calls[0][:3] == ("RO1", "2627", 3)
+    rows = json.load(open(tmp_path / "RO1.json", encoding="utf-8"))["rows"].values()
+    assert all(r["HR"] == "" and r["AR"] == "" and r["HY"] == 2 for r in rows)

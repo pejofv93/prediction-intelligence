@@ -20,7 +20,10 @@ Peticiones (site.api.espn.com/apis/site/v2/sports/soccer/{liga}/…):
      (totalShots, shotsOnTarget, wonCorners, foulsCommitted, yellowCards, redCards) y
      header.competitions[0].competitors[].linescores (goles por parte → descanso).
 Partido sin estadísticas completas o sin descanso → fuera (se cuenta; 2 intentos en pasadas
-distintas y se descarta).
+distintas y se descarta). EXCEPCIÓN (decisión del usuario, 18-dic): si solo faltan las amarillas o las
+rojas (la estadística no viene, o viene sin valor, en algún lado) el partido se guarda con HY/AY (o
+HR/AR) vacíos: sin dato, nunca 0; la lectura lo deja fuera solo de las tarjetas. Un 0 explícito de
+ESPN (displayValue "0") es 0.
 
 Modos (MODE):
   carga         — todo lo que falte de las dos temporadas (~1.000 peticiones la primera vez).
@@ -55,6 +58,7 @@ SEASON_START_MONTH = {"DK1": 7, "NO1": 3}     # mes en que empieza la temporada
 PROBE_MMDD = {"DK1": "0801", "NO1": "0601"}   # un día dentro de la temporada (solo para el calendario)
 STATS = {"totalShots": ("HS", "AS"), "shotsOnTarget": ("HST", "AST"), "wonCorners": ("HC", "AC"),
          "foulsCommitted": ("HF", "AF"), "yellowCards": ("HY", "AY"), "redCards": ("HR", "AR")}
+CARD_STATS = ("yellowCards", "redCards")   # ausentes = sin dato (columnas vacías), nunca 0
 MAINT_DAYS = 7
 MAX_ATTEMPTS = 2
 DEFAULT_MAX = {"carga": 2500, "mantenimiento": 80}
@@ -182,16 +186,25 @@ def row_from_summary(summary: dict) -> tuple[dict | None, str | None]:
     teams = {t.get("homeAway"): t for t in ((summary.get("boxscore") or {}).get("teams") or [])}
     if set(teams) < {"home", "away"}:
         return None, "sin_estadisticas"
-    for side, idx in (("home", 0), ("away", 1)):
-        vals = {s.get("name"): _int(s.get("displayValue", s.get("value"))) for s in teams[side].get("statistics") or []}
-        for key, cols in STATS.items():
-            if vals.get(key) is None:
-                return None, "sin_estadisticas"
-            row[cols[idx]] = vals[key]
+    vals = {side: {s.get("name"): _int(s.get("displayValue", s.get("value")))
+                   for s in teams[side].get("statistics") or []} for side in ("home", "away")}
+    for key, cols in STATS.items():
+        h, a = vals["home"].get(key), vals["away"].get(key)
+        if h is None or a is None:
+            if key in CARD_STATS:          # tarjetas sin dato (o de un solo lado): vacías, nunca 0
+                row[cols[0]] = row[cols[1]] = ""
+                continue
+            return None, "sin_estadisticas"
+        row[cols[0]], row[cols[1]] = h, a
     # ESPN deja todo a 0 cuando no siguió el partido: no es un dato
     if sum(row[c] for c in ("HS", "AS", "HF", "AF", "HC", "AC")) == 0:
         return None, "estadisticas_a_cero"
     return row, None
+
+
+def cards_missing(row: dict) -> bool:
+    """La fila no tiene el dato completo de amarillas o de rojas (columnas vacías)."""
+    return any(row.get(c) in ("", None) for c in ("HY", "AY", "HR", "AR"))
 
 
 def scoreboard_events(sb: dict) -> list[tuple[str, bool]]:
@@ -326,6 +339,8 @@ def fill_summaries(http: Http, div: str, st: dict, counters: Counter) -> None:
         if row is not None:
             st["rows"][eid] = row
             st["attempts"].pop(eid, None)
+            if cards_missing(row):
+                counters[f"{div} sin dato de tarjetas"] += 1
             continue
         if why == "no_terminado":
             st["events"][eid] = False
@@ -385,6 +400,7 @@ def run(http: Http, cache: str, mode: str, now: datetime, counters: Counter, dry
                 counters["errores al guardar"] += 1
         out[f"{div} {code}"] = {
             "partidos": len(st["rows"]), "sin estadísticas": len(st["skipped"]), "pendientes": len(pending(st)),
+            "sin dato de tarjetas": sum(1 for r in st["rows"].values() if cards_missing(r)),
             "días hechos": f"{len(st['days_done'])}/{len(st.get('calendar') or [])}",
             "completa": season_complete(st, today), "peticiones": counters.get(f"{div} {code} peticiones", 0),
             "guardado": saved}
