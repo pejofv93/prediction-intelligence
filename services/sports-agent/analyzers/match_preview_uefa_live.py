@@ -11,11 +11,15 @@ HL_UEFA_FIXTURES_DAILY después. Las tres competiciones siempre (17-dic-2026: la
 el PRO, a petición del usuario; sus fichas no se gradúan con la cuota gratuita, porque el mantenimiento
 solo pide el detalle de CL y EL, y salen sin estrella).
 
-Modelo: el historial de liga de las 8 ligas, las segundas y B1/T1/G1/SC0 (CSV de football-data.co.uk) y
+Modelo: el historial de liga de las 8 ligas, las segundas y B1/T1/G1/SC0 (CSV de football-data.co.uk),
+las ligas extra DK1/NO1/RO1/RS1/CZ1/AL1/BG1/SW1 (18-dic: almacén extra_league_csv en Firestore, 16 docs
+por pasada con partidos en la ventana; un doc que falta no para nada) y
 los partidos europeos ya cargados (hl_team_stats grupo uefa, esta temporada y la anterior); cada ficha
 solo con lo jugado antes de su fecha. Equipo de Highlightly → nombre de football-data: SOLO por id (mapa
 de votos sobre hl_matches y hl_league_listing, read_id_sources, guardado en el estado con su versión
-ID_SOURCES y recalculado cada ID_MAP_DAYS días o si cambia la versión). Un equipo sin id en el mapa o
+ID_SOURCES y recalculado cada ID_MAP_DAYS días o si cambia la versión). Respaldo SOLO para ids sin
+mapa: nombre de Highlightly contra los equipos de las ligas extra (mu.make_resolver; recuento y nombres
+en summary["respaldo_nombre"]). Un equipo sin id en el mapa o
 sin datos de liga sale con su nombre de Highlightly y la ficha en "muestra insuficiente"; nunca otro
 club con un nombre parecido.
 
@@ -164,8 +168,15 @@ async def list_uefa_fixtures(now: datetime, api_key: Optional[str], quota, state
 
 # ── Historial y motor ────────────────────────────────────────────────────────────
 
-async def load_history(season: str, client=None) -> tuple[list[dict], list[str]]:
-    """Partidos de liga de `season` y de la anterior en todas las ligas con CSV (ALL_DIVS)."""
+async def load_history(season: str, client=None, extra: Optional[dict] = None,
+                       load_extra=None) -> tuple[list[dict], list[str]]:
+    """Partidos de liga de `season` y de la anterior: las ligas con CSV de football-data (ALL_DIVS) y las
+    ligas extra (EXTRA_DIVS) del almacén extra_league_csv en Firestore (18-dic; NUNCA de
+    football-data.co.uk, donde no existen). failed = solo CSV de football-data que no bajaron. Una
+    liga extra sin doc (o ilegible, o con error de lectura) NO es un fallo: se apunta en extra
+    ({"cargadas": [...], "sin_doc": [...], "errores": [...], "partidos": n}) y la pasada sigue.
+    Lecturas de Firestore: 1 por división extra y temporada (len(EXTRA_DIVS) × 2 = 16).
+    load_extra(div, season) → filas | None (tests; None = extra_league_csv.load_rows)."""
     import httpx
     from collectors.fdco_team_matches import _to_team_rows, fetch_csv_rows
     rows, failed = [], []
@@ -183,6 +194,26 @@ async def load_history(season: str, client=None) -> tuple[list[dict], list[str]]
     finally:
         if own:
             await client.aclose()
+    info = extra if extra is not None else {}
+    info.update(cargadas=[], sin_doc=[], errores=[], partidos=0)
+    if load_extra is None:
+        from collectors.extra_league_csv import load_rows as load_extra
+    for div in mu.EXTRA_DIVS:
+        for s in (season, mp.prev_season(season)):
+            try:
+                raw = await asyncio.to_thread(load_extra, div, s)
+            except Exception as exc:
+                logger.warning("uefa_previews: liga extra %s_%s ilegible (%s)", div, s, type(exc).__name__)
+                info["errores"].append(f"{div}_{s}")
+                continue
+            if raw is None:
+                info["sin_doc"].append(f"{div}_{s}")
+                continue
+            tr = _to_team_rows(raw, div, s)
+            info["cargadas"].append(f"{div}_{s}")
+            info["partidos"] += len(tr) // 2
+            rows.extend(tr)
+            del raw
     return mp.matches_from_team_rows(rows), failed
 
 
@@ -237,6 +268,31 @@ def uefa_fixture(f: dict, season: str, resolve) -> dict:
             "source": "highlightly"}
 
 
+def fallback_summary(todo: list[dict], season: str, resolve) -> dict:
+    """Recuento del respaldo por nombre (ligas extra) en los partidos de la ventana: lados resueltos por
+    alias o por similitud (con los dos nombres, para revisarlos en el log), empates y lados sin
+    emparejar con su nombre de Highlightly."""
+    out = {"por_alias": 0, "por_nombre": 0, "resueltos": [], "empates": [], "sin_resolver": []}
+    detail = getattr(resolve, "detail", None)
+    if detail is None:
+        return out
+    seen = set()
+    for f in todo:
+        for side in ("home", "away"):
+            hl_name = f[f"hl_{side}"]
+            name, how = detail(f[f"hl_{side}_id"], hl_name, season)
+            if how in ("alias_nombre", "nombre"):
+                out["por_alias" if how == "alias_nombre" else "por_nombre"] += 1
+                if (hl_name, name) not in seen:
+                    seen.add((hl_name, name))
+                    out["resueltos"].append({"hl": hl_name, "nombre": name, "como": how})
+            elif name is None:
+                lst = out["empates"] if how == "empate" else out["sin_resolver"]
+                if hl_name not in lst:
+                    lst.append(hl_name)
+    return out
+
+
 def labels_for(backtest: Optional[dict], live: Optional[dict] = None) -> dict[str, str]:
     """Etiquetas del backtest, con la estrella si el directo ya la habilita (regla de copas)."""
     return mc.final_labels((backtest or {}).get("labels"), (live or {}).get("metrics"))
@@ -253,13 +309,15 @@ async def run_uefa_previews(dry_run: bool = True, now: Optional[datetime] = None
                             live: Optional[dict] = None, existing: Optional[dict] = None, client=None,
                             read_hl_matches=None, lids: Optional[list] = None,
                             collect: Optional[dict] = None, players: Optional[bool] = None,
-                            players_loader=None) -> dict:
+                            players_loader=None, load_extra=None) -> dict:
     """Fichas de Europa de los próximos WINDOW_DAYS días. Los parámetros opcionales son para tests
     (None = leer de Firestore / football-data). collect: si se pasa, recibe {match_id: ficha} de
     todas las fichas calculadas (la prueba sin escribir, scripts/ops/uefa_preview_show.py).
     players: sección Jugadores solo referencia (None = interruptor match_preview_players_ref.REF_LIVE);
     players_loader(fixtures, now) → {match_id: pp_players} (tests; None = leer Firestore). Se calcula
-    después de soltar el modelo de equipos, para no sumar memoria."""
+    después de soltar el modelo de equipos, para no sumar memoria. load_extra: lector de las ligas
+    extra (tests; None = extra_league_csv.load_rows). Solo se leen (16 docs) si hay partidos en la
+    ventana y no se pasa matches."""
     from collectors.highlightly_players import team_similarity
 
     now = now or datetime.now(timezone.utc)
@@ -298,17 +356,19 @@ async def run_uefa_previews(dry_run: bool = True, now: Optional[datetime] = None
     rebuilt = False
     if todo:
         if matches is None:
-            matches, failed = await load_history(season)
+            extra_info: dict = {}
+            matches, failed = await load_history(season, extra=extra_info, load_extra=load_extra)
+            summary["extra_leagues"] = extra_info
             if failed:
                 summary["errors"].append(f"aviso: faltan CSV de historial: {failed}")
-        hist = mp.History(matches, prev_divs=mu.ALL_DIVS)
+        hist = mp.History(matches, prev_divs=mu.LEAGUE_DIVS)
         ids, rebuilt = await asyncio.to_thread(ml.id_map, state, now, hist, read_hl_matches or read_id_sources,
                                                team_similarity, ID_SOURCES)
         if rebuilt:
             new_state["id_names"] = {"updated_at": now.isoformat(), "map": ids, "version": ID_SOURCES}
         summary["id_map"] = {"ids": len(ids), "recalculado": rebuilt, "nombres_con_varios_ids": len(mu.shared_names(ids))}
         tdiv = mu.team_divs_all(hist)
-        resolve = mu.make_resolver(ids, tdiv)
+        resolve = mu.make_resolver(ids, tdiv, similarity=team_similarity)
         if uefa_docs is None:
             uefa_docs = await asyncio.to_thread(_read_uefa_docs, {season, mp.prev_season(season)}, now,
                                                 not dry_run)
@@ -316,6 +376,7 @@ async def run_uefa_previews(dry_run: bool = True, now: Optional[datetime] = None
         summary["engine"] = {"europeos_previos": ecounts["europeos_previos"], "n_fit": engine.n_fit,
                              "con_factor": bool(engine.beta)}
         fxs = [uefa_fixture(f, season, resolve) for f in todo]
+        summary["respaldo_nombre"] = fallback_summary(todo, season, resolve)
         if existing is None:
             existing = _get_many(PREVIEWS_U, [fx["match_id"] for fx in fxs]) if fxs else {}
         labels = labels_for(backtest, live)

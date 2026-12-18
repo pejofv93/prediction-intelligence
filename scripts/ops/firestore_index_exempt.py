@@ -57,6 +57,8 @@ EXEMPT = {
     "fdco_team_market_rates": ["markets"],
     "nba_games": ["home", "away"],
     "eur_games": ["home", "away"],
+    # 18-dic: almacén de ligas extra (collectors/extra_league_csv.py); se lee por id de doc.
+    "extra_league_csv": ["csv", "encoding", "n", "hash"],
     "fdco_team_matches": [
         "cards_against", "cards_for", "cards_total", "cards_convention", "corners_against", "corners_for",
         "corners_total", "fouls_against", "fouls_for", "fouls_total", "fouls_note", "goals_against", "goals_for",

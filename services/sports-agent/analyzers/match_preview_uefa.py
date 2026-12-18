@@ -8,13 +8,15 @@ Datos:
     previas incluidas). Mismas cuentas que copas (mc.cup_stats): roja ausente con el resto presente = 0;
     amarilla ausente = sin dato (las líneas de tarjetas de ese lado no cuentan).
   - Fuerza de cada equipo en su liga: el History de mp-v1 con los CSV de football-data.co.uk de las 8
-    ligas, las segundas y EUROPE_DIVS (B1, T1, G1, SC0; cero peticiones a Highlightly).
+    ligas, las segundas y EUROPE_DIVS (B1, T1, G1, SC0; cero peticiones a Highlightly) y, en las fichas
+    (18-dic), las ligas extra del almacén extra_league_csv (EXTRA_DIVS, LEAGUE_DIVS).
   - Id de Highlightly → nombre de football-data: SOLO por id (decisión del usuario, 27-nov). Mapa por
     votos (mc.hl_id_names) sobre los partidos de liga de Highlightly (hl_matches y hl_league_listing)
     emparejados con la fila del CSV del mismo día y división. Un id sin mapa, o cuyo equipo no tiene
     liga con CSV esa temporada ni la anterior, se queda sin emparejar ("muestra insuficiente"): nunca
     otro club con un nombre parecido (antes había un respaldo por nombre que emparejaba, p. ej., un
-    "Inter" de la Conference con el de la Serie A).
+    "Inter" de la Conference con el de la Serie A). Única excepción (18-dic): un id SIN alias ni mapa
+    puede emparejarse por nombre SOLO con un equipo de las ligas extra (make_resolver).
 
 Modelo mp-e1, por estadística (walk-forward: cada partido solo con lo jugado ANTES de su fecha):
   log λ_local = log(media de la competición en casa) + log(ataque del local) + log(defensa del visitante)
@@ -43,13 +45,20 @@ import numpy as np
 
 from analyzers import match_preview as mp
 from analyzers import match_preview_cups as mc
+from collectors.extra_league_csv import EXTRA_DIVS
 from collectors.fdco_team_matches import EUROPE_DIVS, LOWER_DIVS, MAIN_DIVS
 
 MODEL_VERSION = "mp-e1"
 COMPS = ("CL", "EL", "ECL")
 COMP_NAMES = {"CL": "Champions League", "EL": "Europa League", "ECL": "Conference League"}
 OTHER = "OTRA"                       # liga de los lados sin datos de liga
-ALL_DIVS = (*MAIN_DIVS, *LOWER_DIVS, *EUROPE_DIVS)
+ALL_DIVS = (*MAIN_DIVS, *LOWER_DIVS, *EUROPE_DIVS)    # ligas con CSV de football-data.co.uk (backtest)
+# Todas las ligas del historial de las fichas: las de football-data y las "extra" del almacén
+# extra_league_csv (18-dic: DK1, NO1, RO1, RS1, CZ1, AL1, BG1, SW1; las rellenan cargadores de ESPN y
+# allsportsapi2). ALL_DIVS se queda solo con football-data: el backtest y los scripts que bajan CSV la
+# recorren, y las extra NO existen en football-data.co.uk.
+LEAGUE_DIVS = (*ALL_DIVS, *EXTRA_DIVS)
+NAME_FALLBACK_MIN = 0.75             # respaldo por nombre (solo ligas extra): similitud mínima
 MIN_EFF = 5.0                        # partidos de liga ponderados para contar como "con datos"
 MIN_COMP = 40                        # partidos de la competición para su propia media
 MIN_FIT = 60                         # partidos europeos anteriores para ajustar β
@@ -74,12 +83,13 @@ LABEL_BACKTEST = mc.LABEL_BACKTEST
 # ── Datos ────────────────────────────────────────────────────────────────────────
 
 def team_divs_all(hist: mp.History) -> dict[tuple[str, str], str]:
-    """{(equipo, temporada): división} con todas las ligas con CSV (la principal gana a la segunda)."""
+    """{(equipo, temporada): división} con todas las ligas con CSV (la principal gana a la segunda; las
+    de EUROPE_DIVS y EXTRA_DIVS cuentan como principales)."""
     out: dict = {}
     for (div, season), ms in hist.by_ds.items():
         for m in ms:
             for t in (m["home"], m["away"]):
-                if (t, season) not in out or div in MAIN_DIVS or div in EUROPE_DIVS:
+                if (t, season) not in out or div in MAIN_DIVS or div in EUROPE_DIVS or div in EXTRA_DIVS:
                     out[(t, season)] = div
     return out
 
@@ -100,26 +110,83 @@ HL_ID_ALIASES: dict[int, str] = {
 }
 
 
-def make_resolver(ids: dict, tdiv: dict[tuple[str, str], str]) -> Callable[[object, str, str], Optional[str]]:
-    """resolve(id de Highlightly, nombre de Highlightly, temporada) → nombre de football-data o None.
-    SOLO por id: el alias fijo (HL_ID_ALIASES) o el nombre del mapa, si ese equipo tiene liga con CSV
-    esa temporada o la anterior. El nombre de Highlightly no se usa (se mantiene en la firma)."""
-    by_season: dict[str, set] = defaultdict(set)
-    for t, s in tdiv:
-        by_season[s].add(t)
+# Respaldo por nombre para las ligas extra (18-dic): Highlightly no tiene partidos de liga de esas ligas,
+# así que el mapa de votos nunca lleva a sus nombres. {nombre de Highlightly normalizado
+# (highlightly_players.normalize_team): nombre en la liga extra}. El destino se busca entre los equipos
+# de las ligas extra de esa temporada o la anterior con similitud 1,0 (igual o contenido, tras
+# normalizar) y candidato ÚNICO; si no aparece, sigue el respaldo por similitud. Los nombres de ESPN
+# (den.1, nor.1) y de Sofascore no se conocen con certeza: un alias que no encuentra su destino no hace
+# nada.
+EXTRA_NAME_ALIASES: dict[str, str] = {
+    "red star belgrade": "Crvena Zvezda",
+    "u craiova": "Universitatea Craiova",
+    "copenhagen": "Kobenhavn",
+    "kobenhavn": "Copenhagen",
+    "agf": "Aarhus",
+    "aarhus": "AGF",
+    "agf aarhus": "AGF",
+}
 
-    def resolve(hl_id, hl_name: str, season: str) -> Optional[str]:
+
+def make_resolver(ids: dict, tdiv: dict[tuple[str, str], str], similarity=None,
+                  normalize=None) -> Callable[[object, str, str], Optional[str]]:
+    """resolve(id de Highlightly, nombre de Highlightly, temporada) → nombre de football-data o None.
+    Por id: el alias fijo (HL_ID_ALIASES) o el nombre del mapa, si ese equipo tiene liga con CSV esa
+    temporada o la anterior. Un id que está en el alias o en el mapa se queda así (aunque su equipo no
+    tenga datos): el nombre de Highlightly no se mira.
+    Respaldo (18-dic), SOLO para un id sin alias ni mapa y SOLO contra los equipos de las ligas extra
+    (EXTRA_DIVS) de esa temporada o la anterior: EXTRA_NAME_ALIASES y, si no, similitud ≥
+    NAME_FALLBACK_MIN con candidato único (dos o más candidatos = nada). Sin ligas extra en tdiv, el
+    respaldo no hace nada (el backtest y los scripts no cambian).
+    resolve.detail(id, nombre, temporada) → (nombre o None, cómo): "id", "alias_nombre", "nombre",
+    "empate" (varios candidatos) o None."""
+    by_season: dict[str, set] = defaultdict(set)
+    extra_by_season: dict[str, set] = defaultdict(set)
+    for (t, s), div in tdiv.items():
+        by_season[s].add(t)
+        if div in EXTRA_DIVS:
+            extra_by_season[s].add(t)
+    memo: dict = {}
+
+    def by_name(hl_name: str, season: str) -> tuple[Optional[str], Optional[str]]:
+        cands = extra_by_season.get(season, set()) | extra_by_season.get(mp.prev_season(season), set())
+        if not cands or not hl_name:
+            return None, None
+        nonlocal similarity, normalize
+        if similarity is None or normalize is None:
+            from collectors.highlightly_players import normalize_team, team_similarity
+            similarity = similarity or team_similarity
+            normalize = normalize or normalize_team
+        target = EXTRA_NAME_ALIASES.get(normalize(hl_name))
+        if target:
+            hits = [c for c in cands if similarity(target, c) >= 1.0]
+            if len(hits) == 1:
+                return hits[0], "alias_nombre"
+        hits = [c for c in cands if similarity(hl_name, c) >= NAME_FALLBACK_MIN]
+        if len(hits) == 1:
+            return hits[0], "nombre"
+        return None, ("empate" if hits else None)
+
+    def detail(hl_id, hl_name: str, season: str) -> tuple[Optional[str], Optional[str]]:
         if hl_id is None:
-            return None
+            return None, None
         n = HL_ID_ALIASES.get(int(hl_id)) if str(hl_id).isdigit() else None
         if n is None:
             n = ids.get(hl_id, ids.get(str(hl_id)))
         if n is None and str(hl_id).isdigit():
             n = ids.get(int(hl_id))
-        if n is None:
-            return None
-        return n if n in by_season.get(season, set()) or n in by_season.get(mp.prev_season(season), set()) else None
+        if n is not None:
+            ok = n in by_season.get(season, set()) or n in by_season.get(mp.prev_season(season), set())
+            return (n if ok else None), "id"
+        key = (hl_name or "", season)
+        if key not in memo:
+            memo[key] = by_name(hl_name or "", season)
+        return memo[key]
 
+    def resolve(hl_id, hl_name: str, season: str) -> Optional[str]:
+        return detail(hl_id, hl_name, season)[0]
+
+    resolve.detail = detail
     return resolve
 
 
