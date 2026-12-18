@@ -34,6 +34,7 @@ QUERIED = {
     "week", "pattern_type", "away_team_id", "volume_24h", "team_name", "symbol", "signal_id", "expires_at",
     "div", "updated_at", "recorded_at", "name", "market_b", "market_a", "market", "league_id", "generated_at",
     "cutoff", "claimed_at", "category", "unified_score", "hl_season", "correct", "closed_at",
+    "loaded_at",  # 17-dic: carga incremental de match_preview_docs_cache (where loaded_at >= corte)
 }
 
 _PREVIEW_FIELDS = ["stats", "teams", "params", "odds", "pp_players", "np_players", "player_pill", "np_pill"]
