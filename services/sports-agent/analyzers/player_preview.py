@@ -114,9 +114,65 @@ def row_stats(p: dict, fields_version: int, stats: tuple = None) -> dict:
     return {s: out[s] for s in stats}
 
 
+# ── Lado ausente (18-dic-2026, decisión del usuario) ──────────────────────────────────────────────
+# «Un campo que no manda Highlightly queda como ausente y ese lado no entra en el cálculo de ese
+# mercado.» Lado = un equipo en un partido. Un lado ausente para una estadística no entra en ella ni como
+# historial (medias del jugador, de su posición, de la liga y lo que concede el rival) ni como partido
+# evaluado; sus otras estadísticas siguen igual.
+#   Docs con fields_present (colector desde el 18-dic): ausente si falta alguno de los campos que usa.
+#   Docs anteriores (el colector guardaba 0 lo que no llegaba): por ceros imposibles del equipo:
+#     remates totales 0 → remates, a puerta y fuera; faltas cometidas 0 → faltas cometidas; faltas
+#     recibidas 0 → faltas recibidas; paradas 0 con (a puerta del rival − goles del rival) ≥ 1 → paradas.
+#     Goles, asistencias (marca o asiste) y tarjetas NO se pueden inferir (0 es posible): como antes.
+STAT_FIELDS: dict[str, tuple[str, ...]] = {
+    "shots": ("shots_total",), "sot": ("shots_on_target",), "off": ("shots_total", "shots_on_target"),
+    "goals": ("goals",), "assists": ("assists",), "ga": ("goals", "assists"), "cards": ("yellows", "reds"),
+    "fouls_c": ("fouls_committed",), "fouls_d": ("fouls_drawn",), "saves": ("saves",),
+}
+_TOT_KEYS = ("shots_total", "shots_on_target", "goals", "saves", "fouls_committed", "fouls_drawn")
+
+
+def _side_totals(team: dict) -> dict:
+    """Totales del equipo con los jugadores que jugaron (el 0 guardado cuenta como 0)."""
+    tot = dict.fromkeys(_TOT_KEYS, 0)
+    for p in team.get("players") or []:
+        if int(p.get("minutes") or 0) > 0:
+            for k in _TOT_KEYS:
+                tot[k] += int(p.get(k) or 0)
+    return tot
+
+
+def side_absent(team: dict, rival: dict, stats: Iterable[str] = None) -> set:
+    """Estadísticas (de `stats`; None = ALL_STATS) para las que este lado no tiene dato. team y rival:
+    equipos de un doc de hl_match_players (o de unproject_box). Puro."""
+    stats = set(ALL_STATS if stats is None else stats)
+    fp = team.get("fields_present")
+    if fp is not None:
+        fp = set(fp)
+        return {s for s in stats if any(f not in fp for f in STAT_FIELDS.get(s, ()))}
+    tot, rtot = _side_totals(team), _side_totals(rival)
+    out = set()
+    if tot["shots_total"] == 0:
+        out |= {"shots", "sot", "off"}
+    if tot["fouls_committed"] == 0:
+        out.add("fouls_c")
+    if tot["fouls_drawn"] == 0:
+        out.add("fouls_d")
+    if tot["saves"] == 0 and rtot["shots_on_target"] - rtot["goals"] >= 1:
+        out.add("saves")
+    return out & stats
+
+
+def side_has(team: dict, rival: dict, market: str) -> bool:
+    """¿Tiene dato este lado para el mercado (shots_player…) o la estadística (shots…)?"""
+    s = ALL_MARKETS[market][0] if market in ALL_MARKETS else market
+    return s not in side_absent(team, rival, (s,))
+
+
 def games_from_docs(docs: Iterable[dict], stats: tuple = None) -> list[dict]:
     """Docs de hl_match_players → partidos ordenados por fecha con lo que usa el modelo (las
-    estadísticas de `stats`; None = STATS)."""
+    estadísticas de `stats`; None = STATS). Lado ausente para una estadística (side_absent): todos sus
+    jugadores con None en ella (fuera del historial y de la evaluación) y la lista en "absent"."""
     stats = STATS if stats is None else stats
     out = []
     for d in docs:
@@ -125,15 +181,20 @@ def games_from_docs(docs: Iterable[dict], stats: tuple = None) -> list[dict]:
             continue
         fv = int(d.get("fields_version") or 1)
         sides = {}
-        for t in teams:
+        for i, t in enumerate(teams):
+            absent = tuple(sorted(side_absent(t, teams[1 - i], stats)))
             players = []
             for p in t.get("players") or []:
                 if not p.get("player_id") or int(p.get("minutes") or 0) <= 0:
                     continue
+                st = row_stats(p, fv, stats)
+                for s in absent:
+                    st[s] = None
                 players.append({"pid": p["player_id"], "name": p.get("name"), "pos": p.get("position"),
                                 "start": not p.get("is_substitute"), "min": min(int(p["minutes"]), 120),
-                                "st": row_stats(p, fv, stats)})
-            sides[t.get("side")] = {"team_id": t.get("team_id"), "team": t.get("team"), "players": players}
+                                "st": st})
+            sides[t.get("side")] = {"team_id": t.get("team_id"), "team": t.get("team"), "players": players,
+                                    "absent": absent}
         if set(sides) != {"home", "away"}:
             continue
         for side, opp in (("home", "away"), ("away", "home")):
@@ -417,7 +478,8 @@ def ref_players(hist: History, names: dict, season: str, home_id, away_id, date_
 
 
 # ── Cobertura de los campos de los mercados nuevos (sin leer nada más: los mismos docs) ──────────
-# El colector guarda 0 cuando Highlightly no manda el campo, así que «falta» no se ve directamente:
+# «Con dato» = side_absent (la misma regla que deja fuera el lado en el modelo). En los docs anteriores
+# al 18-dic el colector guardaba 0 cuando Highlightly no mandaba el campo, así que se infiere:
 #   paradas: lado con portero cuyo total de paradas es 0 cuando el rival tuvo remates a puerta que no
 #            acabaron en gol (paradas derivadas = a puerta del rival − goles del rival ≥ 1) → sin dato;
 #   faltas:  lado con 0 faltas cometidas (o recibidas) en el partido → sin dato (no pasa en un partido
@@ -442,15 +504,16 @@ def data_coverage(docs: Iterable[dict]) -> dict:
         for i in (0, 1):
             j = 1 - i
             c["lados"] += 1
+            absent = side_absent(teams[i], teams[j], ("saves", "fouls_c", "fouls_d"))   # misma regla
             if any(p.get("position") == GK for p in played[i]):
                 c["saves_con_portero"] += 1
                 derived = max(0, tot[j]["shots_on_target"] - tot[j]["goals"])
-                if not (tot[i]["saves"] == 0 and derived >= 1):
+                if "saves" not in absent:
                     c["saves_con_dato"] += 1
                 if abs(tot[i]["saves"] - derived) <= 1:
                     c["saves_concuerda_1"] += 1
-            c["fouls_c_con_dato"] += tot[i]["fouls_committed"] > 0
-            c["fouls_d_con_dato"] += tot[i]["fouls_drawn"] > 0
+            c["fouls_c_con_dato"] += "fouls_c" not in absent
+            c["fouls_d_con_dato"] += "fouls_d" not in absent
             c["fouls_cruce_2"] += abs(tot[i]["fouls_committed"] - tot[j]["fouls_drawn"]) <= 2
             cards = tot[i]["yellows"] + tot[i]["reds"]
             cards_sum += cards
@@ -476,7 +539,8 @@ def backtest_rows(games: list[dict], markets: Optional[dict] = None) -> tuple[li
     """Walk-forward por día. Filas (temporada, liga, mercado, línea, y, p_ref, p_modelo, partido):
     frente a la media del jugador y frente a la de su posición. Solo jugadores que cumplían la regla
     de «juega» antes del partido Y jugaron (si no juega, la apuesta se anula), sin muestra
-    insuficiente, en EVAL_SEASONS.
+    insuficiente, en EVAL_SEASONS. Un lado ausente para un mercado (side_absent) no entra en él; los
+    recuentos "ausente: <mercado>" dicen cuántos lados quedaron fuera (en EVAL_SEASONS).
     markets: None = MARKETS; con ALL_MARKETS los partidos tienen que venir de
     games_from_docs(docs, ALL_STATS). Con paradas entran también los porteros (recuentos aparte)."""
     markets = MARKETS if markets is None else markets
@@ -493,6 +557,9 @@ def backtest_rows(games: list[dict], markets: Optional[dict] = None) -> tuple[li
                 continue
             for side, opp in (("home", "away"), ("away", "home")):
                 t, o = g[side], g[opp]
+                for mk, (s, _) in markets.items():
+                    if s in t.get("absent", ()):
+                        counts["ausente: " + mk] += 1     # lado fuera de ese mercado (side_absent)
                 played = {p["pid"]: p for p in t["players"]}
                 gks = hist.gk_candidates(t["team_id"])
                 for pid in hist.candidates(t["team_id"]) + gks:

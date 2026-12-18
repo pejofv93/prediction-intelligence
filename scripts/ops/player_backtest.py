@@ -116,7 +116,9 @@ def compute(games: list[dict], markets: dict = None) -> dict:
     met_rpos = market_metrics(rec_pos) if rec_pos else {}
     labels = labels_from_backtest(met_p, met_pos, recent=(met_rp, met_rpos))
     report = [f"Partidos: {len(games)} · por temporada {dict(sorted(Counter(g['season'] for g in games).items()))}",
-              f"Recuentos de jugadores: {counts}",
+              f"Recuentos de jugadores: { {k: v for k, v in counts.items() if not k.startswith('ausente: ')} }",
+              "Lados (equipo-partido evaluado) fuera por campo ausente, por mercado: "
+              + str({mk: counts.get("ausente: " + mk, 0) for mk in markets}),
               f"Evaluadas {list(pp.EVAL_SEASONS)} (calentamiento 2324) · filas {len(rows_p)}",
               f"Filas por liga: {dict(sorted(Counter(r[1] for r in rows_p).items()))}"]
     report += _table("[modelo frente a la media del jugador]", met_p)

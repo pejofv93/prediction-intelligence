@@ -139,6 +139,12 @@ def _float(v) -> Optional[float]:
         return None
 
 
+def _sent(st: dict, src: str) -> bool:
+    """El campo viene en las estadísticas del jugador con algún valor (no falta, ni null, ni vacío)."""
+    v = st.get(src)
+    return v is not None and v != ""
+
+
 def parse_box_score(raw, meta: dict) -> Optional[dict]:
     """
     raw: respuesta de /box-score/{id} (lista de 2 equipos, o dict con 'data').
@@ -157,11 +163,13 @@ def parse_box_score(raw, meta: dict) -> Optional[dict]:
         else:
             side = "home" if team_similarity(tname, meta["home_team"]) >= team_similarity(tname, meta["away_team"]) else "away"
         players, sums = [], {v: 0 for v in _PLAYER_FIELDS.values()}
+        present = set()
         for p in t.get("players") or []:
             minutes = _int(p.get("minutesPlayed"))
             if minutes <= 0:
                 continue
             st = p.get("statistics") or {}
+            present.update(dst for src, dst in _PLAYER_FIELDS.items() if _sent(st, src))
             row = {"player_id": p.get("id"), "name": p.get("name"), "position": p.get("position"),
                    "is_substitute": bool(p.get("isSubstitute")), "minutes": minutes,
                    "rating": p.get("matchRating")}
@@ -172,7 +180,12 @@ def parse_box_score(raw, meta: dict) -> Optional[dict]:
                 row[dst] = _float(st.get(src))
             row["cards"] = row["yellows"] + row["reds"]
             players.append(row)
-        teams.append({"team_id": tid, "team": tname, "side": side, "players": players, "totals": sums})
+        # fields_present (18-dic-2026, decisión del usuario): campos propios que Highlightly mandó en al
+        # menos un jugador (con minutos) de este equipo. El que falta en un jugador se guarda 0 como
+        # siempre; si no lo trae NINGUNO, el lado queda ausente para los mercados que lo usan
+        # (player_preview.side_absent). Docs anteriores sin la lista: se infiere por ceros imposibles.
+        teams.append({"team_id": tid, "team": tname, "side": side, "players": players, "totals": sums,
+                      "fields_present": sorted(present)})
     if {t["side"] for t in teams} != {"home", "away"}:
         return None
     teams.sort(key=lambda t: 0 if t["side"] == "home" else 1)

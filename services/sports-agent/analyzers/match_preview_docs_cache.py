@@ -270,7 +270,10 @@ def project_box(d: dict) -> list:
     lineups_from_docs: [match_id, div, season, date, fields_version, equipos], equipo = [side, team_id,
     team, filas], fila = [player_id, name, position, is_substitute, minutes, shots_total,
     shots_on_target, goals, y después assists, yellows, reds, fouls_committed, fouls_drawn, saves, cada uno
-    None si el doc no lo trae (row_stats distingue «no hay dato» de 0)]. Fuera los que no jugaron."""
+    None si el doc no lo trae (row_stats distingue «no hay dato» de 0)]. Fuera los que no jugaron.
+    Equipo con fields_present (colector desde el 18-dic): 5.º elemento con la lista; sin ella, 4
+    elementos como antes (las copias guardadas antes siguen leyéndose; player_preview.side_absent
+    infiere el lado ausente por ceros)."""
     teams = []
     for t in d.get("teams") or []:
         rows = []
@@ -281,7 +284,10 @@ def project_box(d: dict) -> list:
                          int(p["minutes"]), int(p.get("shots_total") or 0), int(p.get("shots_on_target") or 0),
                          int(p.get("goals") or 0)]
                         + [int(p.get(f) or 0) if f in p else None for f in _OPTIONAL])
-        teams.append([t.get("side"), t.get("team_id"), t.get("team"), rows])
+        team = [t.get("side"), t.get("team_id"), t.get("team"), rows]
+        if t.get("fields_present") is not None:
+            team.append(list(t["fields_present"]))
+        teams.append(team)
     return [d.get("match_id"), d.get("div"), d.get("season"), d.get("date"), d.get("fields_version"), teams]
 
 
@@ -289,7 +295,8 @@ def unproject_box(c: list) -> dict:
     """Inversa de project_box, con los nombres de campo del documento original."""
     mid, div, season, day, fv, teams = c
     out_teams = []
-    for side, tid, tname, rows in teams:
+    for team in teams:
+        side, tid, tname, rows = team[:4]
         players = []
         for row in rows:
             pid, name, pos, sub, mins, shots, sot, goals = row[:8]
@@ -297,7 +304,10 @@ def unproject_box(c: list) -> dict:
                  "shots_total": shots, "shots_on_target": sot, "goals": goals}
             p.update({f: v for f, v in zip(_OPTIONAL, row[8:]) if v is not None})
             players.append(p)
-        out_teams.append({"side": side, "team_id": tid, "team": tname, "players": players})
+        t = {"side": side, "team_id": tid, "team": tname, "players": players}
+        if len(team) > 4:
+            t["fields_present"] = team[4]
+        out_teams.append(t)
     return {"match_id": mid, "div": div, "season": season, "date": day, "fields_version": fv, "teams": out_teams}
 
 

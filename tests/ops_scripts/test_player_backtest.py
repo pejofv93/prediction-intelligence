@@ -26,6 +26,10 @@ def test_informe_y_documento_solo_agregados(monkeypatch):
     out = pb.compute(pb.pp.games_from_docs(docs))
     text = "\n".join(pb.coverage(docs) + out["report"])
     assert "Etiquetas" in text and "temporadas recientes juntas" in text
+    # lados fuera por campo ausente (18-dic): una línea con todos los mercados, aparte de los recuentos
+    line = next(x for x in out["report"] if x.startswith("Lados (equipo-partido evaluado) fuera por campo ausente"))
+    assert all(mk in line for mk in pb.pp.MARKETS)
+    assert "ausente: " not in next(x for x in out["report"] if x.startswith("Recuentos de jugadores"))
     assert "Jugador " not in text and "Equipo " not in text                 # nada de nombres
     doc = pb.backtest_doc(out, "2026-11-28T00:00:00+00:00")
     assert set(doc["labels"]) == set(pb.pp.MARKETS) and doc["recent_seasons"] == ["2526", "2627"]
