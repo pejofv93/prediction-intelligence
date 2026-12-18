@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import os
+import sys
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -15,6 +16,15 @@ _spec = importlib.util.spec_from_file_location("acb_players_load",
                                                os.path.join(_ROOT, "scripts", "ops", "acb_players_load.py"))
 ld = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ld)
+
+
+
+@pytest.fixture(autouse=True)
+def _sys_path_intacto(monkeypatch):
+    """nba_player_backtest (que el cargador importa al vuelo) mete la raíz del repo al principio de
+    sys.path, y su main.py taparía el de sports-agent en los tests siguientes: se restaura tras cada test."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
 
 NOW = datetime(2026, 12, 19, 6, 52, tzinfo=timezone.utc)
 TS = 1765000000          # 2025-12-06 UTC

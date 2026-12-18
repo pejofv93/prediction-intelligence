@@ -42,9 +42,11 @@ from collections import Counter
 from datetime import datetime, timezone
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "scripts", "ops"))
 sys.path.insert(0, os.path.join(ROOT, "services", "sports-agent"))
-sys.path.insert(0, ROOT)
+# Al final (no delante): la raíz del repo tiene otro main.py que taparía el de sports-agent en los tests.
+for _p in (os.path.join(ROOT, "scripts", "ops"), ROOT):
+    if _p not in sys.path:
+        sys.path.append(_p)
 
 from analyzers import nba_player_preview as npp  # noqa: E402
 
