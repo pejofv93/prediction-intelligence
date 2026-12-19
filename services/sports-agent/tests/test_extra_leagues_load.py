@@ -187,6 +187,11 @@ def test_espn_carga_y_luego_mantenimiento(tmp_path, store):
     assert dk["partidos"] == 2 * len(played[("den.1", 2026)]) - 1 and not dk["completa"]
     assert out["NO1 2627"]["completa"] and out["DK1 2526"]["completa"] and out["NO1 2526"]["completa"]
     assert ("DK1", "2627", dk["partidos"], "espn", False) in store.calls and len(store.calls) == 4
+    # "días hechos" solo cuenta días del calendario: el día fijo de sondeo (1-jun en Noruega, sin jornada)
+    # no suma (antes salía "81/80")
+    for k in ("NO1 2627", "DK1 2526", "NO1 2526"):
+        hechos, total = out[k]["días hechos"].split("/")
+        assert hechos == total, (k, out[k]["días hechos"])
     # Partido sin estadísticas: se reintenta en otra pasada y después se descarta
     http, out, _ = _espn_run(tmp_path, client, "carga", now, store)
     assert out["DK1 2627"]["sin estadísticas"] == 1 and out["DK1 2627"]["pendientes"] == 0

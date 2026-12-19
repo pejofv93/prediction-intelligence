@@ -401,7 +401,9 @@ def run(http: Http, cache: str, mode: str, now: datetime, counters: Counter, dry
         out[f"{div} {code}"] = {
             "partidos": len(st["rows"]), "sin estadísticas": len(st["skipped"]), "pendientes": len(pending(st)),
             "sin dato de tarjetas": sum(1 for r in st["rows"].values() if cards_missing(r)),
-            "días hechos": f"{len(st['days_done'])}/{len(st.get('calendar') or [])}",
+            # solo días del calendario: el día fijo de sondeo (PROBE_MMDD, p. ej. 1-jun en Noruega) se
+            # pide para sacar el calendario y queda en days_done aunque no sea jornada (daba "81/80")
+            "días hechos": f"{len(set(st['days_done']) & set(st.get('calendar') or []))}/{len(st.get('calendar') or [])}",
             "completa": season_complete(st, today), "peticiones": counters.get(f"{div} {code} peticiones", 0),
             "guardado": saved}
     out["_stop"] = stop
