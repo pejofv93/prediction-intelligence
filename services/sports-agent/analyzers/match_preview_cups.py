@@ -274,7 +274,9 @@ def live_counts(live_metrics: Optional[dict]) -> dict[str, int]:
 # ── Diagnóstico de amarillas ausentes (solo recuentos) ───────────────────────────
 def yellow_diag(docs: Iterable[dict]) -> dict:
     """Lados de partido de copa sin "Yellow cards": ¿traen faltas, rojas, córners y cuántos campos?
-    Y en los lados que sí traen amarillas, cuántos tienen 0."""
+    Y en los lados que sí traen amarillas, cuántos tienen 0.
+    Rojas (19-dic, decisión del usuario: se mantiene roja ausente = 0 si hay amarillas): en los lados
+    con amarillas, cuántos traen "Red cards" con 0 explícito, con >0 o sin el campo. Solo recuento."""
     out = Counter()
     for d in docs:
         st = d.get("stats") or {}
@@ -282,6 +284,9 @@ def yellow_diag(docs: Iterable[dict]) -> dict:
             sd = st.get(k)
             if not sd:
                 continue
+            if sd.get("yellows") is not None:
+                r = sd.get("reds")
+                out["con_amarillas_rojas_" + ("ausente" if r is None else "0_explicito" if r == 0 else "mayor_0")] += 1
             if sd.get("yellows") is None:
                 out["sin_amarillas"] += 1
                 out["sin_amarillas_con_faltas"] += sd.get("fouls") is not None

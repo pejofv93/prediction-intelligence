@@ -91,6 +91,15 @@ def test_diagnostico_de_amarillas():
     d = mc.yellow_diag(docs)
     assert d["sin_amarillas"] == 2 and d["sin_amarillas_con_faltas"] == 1 and d["sin_amarillas_campos_11+"] == 1
     assert d["con_amarillas"] == 2 and d["con_amarillas_igual_0"] == 1
+    assert d["con_amarillas_rojas_ausente"] == 2 and "con_amarillas_rojas_0_explicito" not in d
+
+
+def test_diagnostico_de_rojas_con_cero_explicito():
+    docs = [{"stats": {"home": {"yellows": 1, "reds": 0}, "away": {"yellows": 2, "reds": 1}}},
+            {"stats": {"home": {"yellows": 0}, "away": {"yellows": None, "reds": 0}}}]
+    d = mc.yellow_diag(docs)
+    assert d["con_amarillas_rojas_0_explicito"] == 1 and d["con_amarillas_rojas_mayor_0"] == 1
+    assert d["con_amarillas_rojas_ausente"] == 1      # el lado sin amarillas no entra en el recuento de rojas
 
 
 def test_roja_ausente_cuenta_como_cero():
