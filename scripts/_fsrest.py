@@ -152,9 +152,37 @@ class RestDB:
 
 # ── Implementación sobre el cliente oficial (CI / Cloud Run) ─────────────────
 
+def _install_read_counter() -> None:
+    """Lecturas de Firestore del script (21-dic, cuota gratis): una línea «lecturas Firestore
+    (<script>) …» al terminar. Solo cuenta; si no se puede, se sigue sin contador."""
+    import os
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import atexit
+    name = os.path.splitext(os.path.basename(sys.argv[0] or "script"))[0] or "script"
+    try:
+        from shared import read_counter as rc
+        rc._state["service"] = name
+        rc.install_client_patches()
+        rc._ROUTE.set(name)
+    except Exception as exc:
+        print(f"contador de lecturas no disponible ({type(exc).__name__})", flush=True)
+        return
+
+    def _at_exit() -> None:
+        try:
+            print(rc.report_line(force=True) or f"lecturas Firestore ({name}) 0 documentos", flush=True)
+        except Exception as exc:
+            print(f"contador de lecturas: {type(exc).__name__}", flush=True)
+    atexit.register(_at_exit)
+
+
 class GrpcDB:
     def __init__(self, project: str, prefix: str = ""):
         from google.cloud import firestore
+        _install_read_counter()
         self.db = firestore.Client(project=project)
         self.prefix = prefix
 

@@ -45,6 +45,7 @@ jobs:
           curl -X POST "${{ secrets.SPORTS_AGENT_URL }}/run-hl-load?job=maint&dry_run=false&max_requests=50&leagues=${LEAGUES:-}" \
             -H "x-cloud-token: ${{ secrets.CLOUD_RUN_TOKEN }}" \
             --max-time 1500 --no-buffer --fail --silent --show-error > out.txt
+          grep '^lecturas Firestore' out.txt || true
           grep '^summary: ' out.txt | sed 's/^summary: //' > s.json
           python3 - <<'PY'
           import json
