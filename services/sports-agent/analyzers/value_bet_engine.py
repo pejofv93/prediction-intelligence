@@ -2077,12 +2077,15 @@ def kelly_criterion(ev: float, decimal_odds: float) -> float:
 async def _send_telegram_alert(prediction: dict) -> tuple[bool, bool]:
     """
     Envia alerta al telegram-bot via POST /send-alert.
-    Devuelve True si el bot confirma sent=True (mensaje entregado al usuario).
-    Devuelve False si deduplicado, error HTTP o excepcion.
+    Devuelve siempre (enviada, sombra): enviada=True si el bot confirma sent=True (mensaje
+    entregado al usuario); sombra=True si el bot la registra en sombra sin enviarla.
+    (False, False) si deduplicada o tardía (409), error HTTP o excepción.
+    21-dic: las salidas tempranas devolvían False a secas y los que desempaquetan
+    (baloncesto, fútbol) lanzaban TypeError con cada 409/502.
     """
     if not TELEGRAM_BOT_URL or not CLOUD_RUN_TOKEN:
         logger.debug("_send_telegram_alert: TELEGRAM_BOT_URL o CLOUD_RUN_TOKEN no configurados")
-        return False
+        return False, False
 
     try:
         payload = {"type": "sports", "data": prediction}
@@ -2101,7 +2104,7 @@ async def _send_telegram_alert(prediction: dict) -> tuple[bool, bool]:
             )
         if resp.status_code not in (200, 202):
             logger.warning("_send_telegram_alert: bot respondio %d", resp.status_code)
-            return False
+            return False, False
 
         body = resp.json()
         sent = body.get("sent", False)
