@@ -1,0 +1,48 @@
+# SOLO LECTURA (manual, sin cron): lecturas de Firestore por día, servicio, trabajo/ruta y colección,
+# sumando las líneas de los contadores que ya están en Cloud Logging (sports-agent, telegram-bot,
+# polymarket-agent; analyze en Actions escribe en el recurso de sports-agent). 0 lecturas de
+# Firestore. scripts/ops/reads_by_route.py: solo nombres y números. No escribe nada.
+name: reads-by-route
+
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Horas hacia atrás (máx. 168)"
+        default: "72"
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Lecturas por trabajo y ruta
+        env:
+          HOURS: ${{ inputs.hours }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "$HOURS" =~ ^[0-9]{1,3}$ ]] && [ "$HOURS" -le 168 ] || { echo "hours inválido"; exit 1; }
+          gcloud logging read \
+            'resource.type="cloud_run_revision" AND (textPayload:"lecturas Firestore" OR textPayload:"lecturas de Firestore")' \
+            --project prediction-intelligence --freshness "${HOURS}h" --limit 20000 \
+            --format 'json(timestamp,textPayload,resource.labels.service_name)' > logs.json 2> err.txt \
+            || { grep -oE "PERMISSION_DENIED" err.txt | head -1; echo "[]" > logs.json; }
+          echo "Entradas leídas: $(python -c 'import json; print(len(json.load(open("logs.json"))))')"
+          LOGS_FILE=logs.json python scripts/ops/reads_by_route.py
+          rm -f logs.json err.txt
