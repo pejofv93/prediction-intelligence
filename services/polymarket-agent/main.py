@@ -30,6 +30,11 @@ import shared.firestore_client  # noqa: F401
 
 app = FastAPI(title="polymarket-agent")
 
+# Lecturas de Firestore por ruta y colección (21-dic, cuota gratis): línea "lecturas Firestore
+# (polymarket-agent) …" en el log cada 5 min como mucho y al apagar. Solo cuenta.
+from shared.read_counter import install as _install_read_counter  # noqa: E402
+_install_read_counter(app, "polymarket-agent")
+
 # Flag para ejecutar retroactive_eval una sola vez por arranque
 _retroactive_done = False
 

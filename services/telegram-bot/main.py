@@ -37,6 +37,11 @@ import shared.firestore_client  # noqa: F401,E402
 
 app = FastAPI(title="telegram-bot")
 
+# Lecturas de Firestore por ruta y colección (21-dic, cuota gratis): línea "lecturas Firestore
+# (telegram-bot) …" en el log cada 5 min como mucho y al apagar. Solo cuenta.
+from shared.read_counter import install as _install_read_counter  # noqa: E402
+_install_read_counter(app, "telegram-bot")
+
 CLOUD_RUN_TOKEN = os.environ.get("CLOUD_RUN_TOKEN", "")
 
 
