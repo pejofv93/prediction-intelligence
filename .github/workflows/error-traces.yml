@@ -1,0 +1,53 @@
+# SOLO LECTURA (manual, sin cron): trazas de los errores de un logger de sports-agent desde Cloud
+# Logging (las pasadas de analyze en Actions escriben ahí la traza completa; el log público solo
+# lleva "ERROR en <logger> (<clase>)"). scripts/ops/error_traces.py: solo fichero, línea, función,
+# línea de código y tipo de excepción; mensajes enmascarados (sin equipos, ids ni ligas).
+# 0 lecturas de Firestore. No escribe nada.
+name: error-traces
+
+on:
+  workflow_dispatch:
+    inputs:
+      logger:
+        description: "Nombre del logger (p. ej. analyzers.basketball_analyzer)"
+        default: "analyzers.basketball_analyzer"
+      hours:
+        description: "Horas hacia atrás (máx. 168)"
+        default: "24"
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Trazas
+        env:
+          LOGGER: ${{ inputs.logger }}
+          HOURS: ${{ inputs.hours }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          [[ "$LOGGER" =~ ^[a-z_][a-z0-9_.]{2,80}$ ]] || { echo "logger inválido"; exit 1; }
+          [[ "$HOURS" =~ ^[0-9]{1,3}$ ]] && [ "$HOURS" -le 168 ] || { echo "hours inválido"; exit 1; }
+          gcloud logging read \
+            "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"sports-agent\" AND severity>=ERROR AND textPayload:\"$LOGGER\"" \
+            --project prediction-intelligence --freshness "${HOURS}h" --limit 1000 \
+            --format 'json(timestamp,textPayload)' > logs.json 2> err.txt \
+            || { grep -oE "PERMISSION_DENIED" err.txt | head -1; echo "[]" > logs.json; }
+          LOGS_FILE=logs.json python scripts/ops/error_traces.py
+          rm -f logs.json err.txt
