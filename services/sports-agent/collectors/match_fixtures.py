@@ -82,6 +82,7 @@ TEAM_ALIASES: dict[str, str] = {
     # España
     "madrid": "Ath Madrid", "espanyol barcelona": "Espanol", "espanyol": "Espanol",
     "racing santander": "Santander", "sporting gijon": "Sp Gijon",
+    "celta vigo ii": "Celta B",   # Highlightly: "Celta de Vigo II" (22-dic: ficha SP2 sin jugadores)
     # Inglaterra
     "manchester city": "Man City", "manchester united": "Man United",
     "nottingham forest": "Nott'm Forest",

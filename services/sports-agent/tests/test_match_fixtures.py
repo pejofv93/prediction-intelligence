@@ -325,3 +325,11 @@ def test_build_sin_clave_no_llama_a_highlightly_y_lo_dice(monkeypatch):
     assert not any("highlightly" in c for c in _FakeClient.calls)
     assert [(u["div"], u["why"]) for u in out["unchecked"]] == [("SP2", "sin clave")] * 3
     assert len(out["matches"]) == 3
+
+
+def test_celta_filial_de_highlightly_se_empareja():
+    # 22-dic: Highlightly llama al Celta B "Celta de Vigo II"; sin alias la ficha SP2 salía sin jugadores.
+    from collectors.match_fixtures import map_team
+    fd = {"Celta B", "Eldense", "Andorra", "Celta"}
+    assert map_team("Celta de Vigo II", fd) == ("Celta B", True)
+    assert map_team("Celta de Vigo", {"Celta", "Eldense"}) == ("Celta", True)
