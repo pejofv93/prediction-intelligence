@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from google.cloud.firestore_v1.base_query import FieldFilter
 
+from shared.report_docs_cache import stamp
 from shared.config import (
     POLY_BUY_NO_SHADOW, POLY_LEARNED_PARAMS_FROZEN, POLY_MIN_CONFIDENCE, POLY_MIN_EDGE,
     TELEGRAM_BOT_URL,
@@ -565,6 +566,7 @@ async def check_and_alert(analysis: dict) -> bool:
             return False
         # Reclamar el slot atómicamente — status="pending" hasta confirmar el POST
         transaction.set(dedup_ref, {
+            **stamp(),
             "alert_key": alert_key,
             "market_id": market_id,
             "direction": direction,
@@ -670,6 +672,7 @@ async def check_and_alert(analysis: dict) -> bool:
         # Un reenvío queda como "resent": el resolver solo gradúa sent/sent_archived,
         # así que el mercado+dirección cuenta como una sola apuesta.
         dedup_ref.update({
+            **stamp(),
             "status": "resent" if is_resend else "sent",
             # Solo "sent" se gradúa: marca de pendiente para el resolver (22-dic).
             **({} if is_resend else {"resolve_pending": True}),

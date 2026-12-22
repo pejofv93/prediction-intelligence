@@ -28,6 +28,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from shared.firestore_client import col, iter_all
 from shared.shadow_engine import update_trade_result
+from shared.report_docs_cache import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +173,7 @@ def _backfill_pending_flag(pending: list[tuple[str, dict]], now: datetime) -> No
         n = 0
         for alert_id, a in pending:
             if a.get(PENDING_FLAG) is not True:
-                col("alerts_sent").document(alert_id).update({PENDING_FLAG: True})
+                col("alerts_sent").document(alert_id).update({PENDING_FLAG: True, **stamp()})
                 n += 1
         col("agent_state").document(_PENDING_STATE_DOC).set({"marked_at": now, "marked": n,
                                                              "pending": len(pending)})
@@ -319,6 +320,7 @@ async def resolve_closed_markets() -> dict:
                     skipped_unresolved += 1
                     continue
                 col("alerts_sent").document(alert_id).update({
+                    **stamp(),
                     "result": result,
                     "outcome": outcome,
                     "graded_selection": selection,
@@ -384,6 +386,7 @@ async def resolve_closed_markets() -> dict:
                 if trade.get("result") != "void" and trade.get("result") != trade_result:
                     await update_trade_result(shadow_id, trade_result, bankroll_state=bankroll_state)
             col("alerts_sent").document(alert_id).update({
+                **stamp(),
                 "shadow_synced": True,
                 "shadow_trade_id": shadow_id,
                 PENDING_FLAG: False,

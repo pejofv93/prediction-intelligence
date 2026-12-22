@@ -11,6 +11,7 @@ from typing import Optional
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from shared.firestore_client import col, iter_all
+from shared.report_docs_cache import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,7 @@ async def retroactive_eval(db=None) -> dict:
                     "category": str(p.get("league") or p.get("sport") or ""),
                     "unified_score": None,
                 }
-                col("shadow_trades").document(trade_id).set(trade)
+                col("shadow_trades").document(trade_id).set({**trade, **stamp()})
                 sports_count += 1
             except Exception as e:
                 logger.error("shadow: error creando trade sports retroactivo: %s", e)
@@ -206,7 +207,7 @@ async def retroactive_eval(db=None) -> dict:
                     "category": p.get("category"),
                     "unified_score": None,
                 }
-                col("shadow_trades").document(trade_id).set(trade)
+                col("shadow_trades").document(trade_id).set({**trade, **stamp()})
                 poly_count += 1
             except Exception as e:
                 logger.error("shadow: error creando trade poly retroactivo: %s", e)
@@ -275,7 +276,7 @@ async def track_new_signal(signal: dict, source: str) -> str:
             "category": category,
             "unified_score": signal.get("unified_score"),
         }
-        col("shadow_trades").document(trade_id).set(trade)
+        col("shadow_trades").document(trade_id).set({**trade, **stamp()})
         logger.info("shadow: trade creado trade_id=%s source=%s market=%s", trade_id, source, market)
     except Exception as e:
         logger.error("shadow: error en track_new_signal: %s", e)
@@ -319,7 +320,7 @@ async def update_trade_clv(trade_id: str, closing_odds: float) -> None:
             return
         trade = doc.to_dict()
         clv = calculate_clv(trade, closing_odds)
-        doc_ref.update({"clv": clv})
+        doc_ref.update({"clv": clv, **stamp()})
         logger.info(
             "update_trade_clv: trade_id=%s clv=%.4f closing_odds=%.2f",
             trade_id, clv, closing_odds,
@@ -375,6 +376,7 @@ async def update_trade_result(
             bankroll = round(bankroll + pnl, 4)
 
         doc_ref.update({
+            **stamp(),
             "result": result,
             "closed_at": _now_utc(),
             "pnl_virtual": pnl,

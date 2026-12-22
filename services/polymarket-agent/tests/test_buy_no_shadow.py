@@ -144,7 +144,9 @@ def test_primera_pasada_marca_solo_las_pendientes_sin_marca(monkeypatch):
     monkeypatch.setattr(pr, "col", _col)
     pending = [("a", {"status": "sent"}), ("b", {"status": "shadow", "resolve_pending": True})]
     pr._backfill_pending_flag(pending, T0)
-    assert writes["alerts_sent"] == {"a": {"resolve_pending": True}}
+    w = writes["alerts_sent"]
+    assert list(w) == ["a"] and w["a"]["resolve_pending"] is True
+    assert w["a"]["touched_at"].tzinfo is not None   # marca de cambio (carga incremental, 22-dic)
     assert writes["agent_state"]["poly_resolve_pending"]["marked"] == 1
 
 

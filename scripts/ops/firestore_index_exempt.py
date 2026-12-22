@@ -35,6 +35,7 @@ QUERIED = {
     "div", "updated_at", "recorded_at", "name", "market_b", "market_a", "market", "league_id", "generated_at",
     "cutoff", "claimed_at", "category", "unified_score", "hl_season", "correct", "closed_at",
     "loaded_at",  # 17-dic: carga incremental de match_preview_docs_cache (where loaded_at >= corte)
+    "touched_at",  # 22-dic: carga incremental del informe diario (shared/report_docs_cache)
 }
 
 _PREVIEW_FIELDS = ["stats", "teams", "params", "odds", "pp_players", "np_players", "player_pill", "np_pill"]
