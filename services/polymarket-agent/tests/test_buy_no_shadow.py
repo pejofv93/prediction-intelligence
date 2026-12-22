@@ -87,7 +87,73 @@ def test_carga_incluye_shadow_y_excluye_otros_estados(monkeypatch):
             _Snap("c", {"status": "resent", "market_id": "3"}),
             _Snap("d", {"status": "shadow", "market_id": "4", "result": "win", "shadow_synced": True})]
     monkeypatch.setattr(pr, "iter_all", lambda *a, **k: iter(docs))
+    monkeypatch.setattr(pr, "_pending_flag_ready", lambda: False)
+    monkeypatch.setattr(pr, "_backfill_pending_flag", lambda pending, now: None)
     assert [i for i, _ in pr._load_pending_alerts()] == ["a", "b"]
+
+
+class _FlagSnap:
+    def __init__(self, i, d):
+        self.id, self._d = i, d
+
+    def to_dict(self):
+        return self._d
+
+
+def test_con_la_marca_lista_solo_consulta_las_marcadas(monkeypatch):
+    calls = []
+
+    def _iter(name, where=None, **k):
+        calls.append(where)
+        return iter([_FlagSnap("a", {"status": "sent", "market_id": "1", "resolve_pending": True})])
+    monkeypatch.setattr(pr, "iter_all", _iter)
+    monkeypatch.setattr(pr, "_pending_flag_ready", lambda: True)
+    assert [i for i, _ in pr._load_pending_alerts()] == ["a"]
+    assert calls == [[("type", "==", "polymarket"), ("resolve_pending", "==", True)]]
+
+
+def test_si_la_consulta_con_marca_falla_lee_todo(monkeypatch):
+    calls = []
+
+    def _iter(name, where=None, **k):
+        calls.append(where)
+        if isinstance(where, list):
+            raise RuntimeError("FAILED_PRECONDITION")
+        return iter([_FlagSnap("b", {"status": "shadow", "market_id": "2"})])
+    monkeypatch.setattr(pr, "iter_all", _iter)
+    monkeypatch.setattr(pr, "_pending_flag_ready", lambda: True)
+    assert [i for i, _ in pr._load_pending_alerts()] == ["b"]
+    assert calls[-1] == ("type", "==", "polymarket")
+
+
+def test_primera_pasada_marca_solo_las_pendientes_sin_marca(monkeypatch):
+    writes = {}
+    monkeypatch.setattr(pr, "col", lambda name: _Col(name, writes))
+
+    class _StateCol(_Col):
+        pass
+
+    def _col(name):
+        c = _Col(name, writes)
+        if name == "agent_state":
+            class _D:
+                def set(self, data):
+                    writes.setdefault("agent_state", {})["poly_resolve_pending"] = data
+            c.document = lambda doc_id: _D()
+        return c
+    monkeypatch.setattr(pr, "col", _col)
+    pending = [("a", {"status": "sent"}), ("b", {"status": "shadow", "resolve_pending": True})]
+    pr._backfill_pending_flag(pending, T0)
+    assert writes["alerts_sent"] == {"a": {"resolve_pending": True}}
+    assert writes["agent_state"]["poly_resolve_pending"]["marked"] == 1
+
+
+def test_al_graduar_la_sombra_se_quita_la_marca(monkeypatch):
+    alerts = [("m1_BUY_NO", {"market_id": "m1", "status": "shadow", "recommendation": "BUY_NO",
+                             "sent_at": T0 - timedelta(days=1), "resolve_pending": True})]
+    gamma = {"m1": {"closed": True, "outcomePrices": ["0.0", "1.0"], "closedTime": "x"}}
+    out, writes, notified = _run(alerts, gamma, monkeypatch)
+    assert writes["alerts_sent"]["m1_BUY_NO"]["resolve_pending"] is False
 
 
 # --- check_and_alert de punta a punta ---
@@ -167,12 +233,14 @@ def test_buy_no_en_sombra_no_se_envia_y_queda_graduable():
     assert ok is False and posts == [] and alerted == []
     doc = store["m9_BUY_NO"]
     assert doc["status"] == "shadow" and doc["recommendation"] == "BUY_NO"
+    assert doc["resolve_pending"] is True
     assert doc["market_price_yes"] == 0.60 and doc["edge"] == -0.20 and doc["confidence"] == 0.70
 
 
 def test_con_el_indicador_apagado_buy_no_se_envia_como_antes():
     ok, store, posts, alerted = _check(dict(_BUY_NO), False)
     assert ok is True and len(posts) == 1 and store["m9_BUY_NO"]["status"] == "sent"
+    assert store["m9_BUY_NO"]["resolve_pending"] is True
     assert alerted == [{"alerted": True}]
 
 

@@ -572,6 +572,8 @@ async def check_and_alert(analysis: dict) -> bool:
             "sent_at": now,
             "type": "polymarket",
             "status": "shadow" if is_shadow else "pending",
+            # La sombra ya es graduable: marca de pendiente para el resolver (22-dic).
+            **({"resolve_pending": True} if is_shadow else {}),
             **(snapshot if is_shadow else {}),
             **({"resend_of": prev.get("alert_key"), "resend_reason": why}
                if is_shadow and is_resend else {}),
@@ -669,6 +671,8 @@ async def check_and_alert(analysis: dict) -> bool:
         # así que el mercado+dirección cuenta como una sola apuesta.
         dedup_ref.update({
             "status": "resent" if is_resend else "sent",
+            # Solo "sent" se gradúa: marca de pendiente para el resolver (22-dic).
+            **({} if is_resend else {"resolve_pending": True}),
             **({"resend_of": prev.get("alert_key"), "resend_reason": why} if is_resend else {}),
             **snapshot,
         })

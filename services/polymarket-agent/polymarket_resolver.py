@@ -137,16 +137,67 @@ def _alert_selection(alert: dict) -> str | None:
     return "BUY_YES" if edge >= 0 else "BUY_NO"
 
 
+# Marca de pendiente (22-dic, cuota gratis de Firestore): antes cada pasada leía TODAS las alertas
+# Polymarket de alerts_sent (1.876 el 22-dic) para quedarse con las pocas sin graduar. Ahora:
+#   - check_and_alert pone resolve_pending=True al crear una sombra y al confirmar un envío
+#     (las dos únicas alertas que este resolver gradúa; "resent" y "pending" no la llevan);
+#   - el resolver la pone a False al terminar una alerta (graduada y con su shadow_trade);
+#   - la consulta pide type == polymarket AND resolve_pending == True.
+# Las alertas anteriores no la llevan: la primera pasada lee todo como antes, marca las pendientes
+# y deja agent_state/poly_resolve_pending; desde la siguiente solo se leen las marcadas. Si la
+# consulta con la marca falla, se vuelve a la lectura completa (mismo resultado, más lecturas).
+PENDING_FLAG = "resolve_pending"
+_PENDING_STATE_DOC = "poly_resolve_pending"
+
+
+def _is_pending(a: dict) -> bool:
+    if a.get("status") not in (*_SENT_STATUSES, _SHADOW_STATUS) or not a.get("market_id"):
+        return False
+    return not (a.get("result") in ("win", "loss") and a.get("shadow_synced"))
+
+
+def _pending_flag_ready() -> bool:
+    try:
+        return bool(col("agent_state").document(_PENDING_STATE_DOC).get().exists)
+    except Exception:
+        logger.warning("POLY_RESOLVE: no se pudo leer agent_state/%s — lectura completa",
+                       _PENDING_STATE_DOC, exc_info=True)
+        return False
+
+
+def _backfill_pending_flag(pending: list[tuple[str, dict]], now: datetime) -> None:
+    """Una vez: marca las pendientes que aún no llevan la marca y deja el estado. Si falla una
+    escritura no se deja el estado (la próxima pasada vuelve a leer todo y lo reintenta)."""
+    try:
+        n = 0
+        for alert_id, a in pending:
+            if a.get(PENDING_FLAG) is not True:
+                col("alerts_sent").document(alert_id).update({PENDING_FLAG: True})
+                n += 1
+        col("agent_state").document(_PENDING_STATE_DOC).set({"marked_at": now, "marked": n,
+                                                             "pending": len(pending)})
+        logger.info("POLY_RESOLVE: marca %s puesta en %d alertas pendientes (de %d)",
+                    PENDING_FLAG, n, len(pending))
+    except Exception:
+        logger.error("POLY_RESOLVE: no se pudo marcar las pendientes — se reintenta en la próxima "
+                     "pasada", exc_info=True)
+
+
 def _load_pending_alerts() -> list[tuple[str, dict]]:
     """Alertas Polymarket enviadas aún sin graduar o sin enlazar a su shadow_trade."""
-    out = []
-    for doc in iter_all("alerts_sent", where=("type", "==", "polymarket")):
-        a = doc.to_dict() or {}
-        if a.get("status") not in (*_SENT_STATUSES, _SHADOW_STATUS) or not a.get("market_id"):
-            continue
-        if a.get("result") in ("win", "loss") and a.get("shadow_synced"):
-            continue
-        out.append((doc.id, a))
+    if _pending_flag_ready():
+        try:
+            return [(d.id, a) for d in iter_all(
+                        "alerts_sent", where=[("type", "==", "polymarket"), (PENDING_FLAG, "==", True)])
+                    if _is_pending(a := (d.to_dict() or {}))]
+        except Exception:
+            logger.warning("POLY_RESOLVE: consulta con %s falló — lectura completa", PENDING_FLAG,
+                           exc_info=True)
+            return [(d.id, a) for d in iter_all("alerts_sent", where=("type", "==", "polymarket"))
+                    if _is_pending(a := (d.to_dict() or {}))]
+    out = [(d.id, a) for d in iter_all("alerts_sent", where=("type", "==", "polymarket"))
+           if _is_pending(a := (d.to_dict() or {}))]
+    _backfill_pending_flag(out, datetime.now(timezone.utc))
     return out
 
 
@@ -273,7 +324,8 @@ async def resolve_closed_markets() -> dict:
                     "graded_selection": selection,
                     "resolved_at": now,
                     "market_closed_time": raw.get("closedTime"),
-                    **({"shadow_synced": True, "shadow_trade_id": None} if is_shadow else {}),
+                    **({"shadow_synced": True, "shadow_trade_id": None, PENDING_FLAG: False}
+                       if is_shadow else {}),
                 })
                 if not is_shadow:
                     resolved += 1
@@ -334,6 +386,7 @@ async def resolve_closed_markets() -> dict:
             col("alerts_sent").document(alert_id).update({
                 "shadow_synced": True,
                 "shadow_trade_id": shadow_id,
+                PENDING_FLAG: False,
             })
             shadow_synced += 1
         except Exception:
