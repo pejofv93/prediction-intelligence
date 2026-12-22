@@ -19,6 +19,9 @@ on:
       hasta:
         description: "Fecha de partido hasta (AAAA-MM-DD)"
         required: true
+      listado:
+        description: "Opcional: hl_league_listing a volcar (p. ej. SP2_2627; 1 lectura)"
+        default: ""
 
 permissions:
   contents: read
@@ -52,6 +55,16 @@ jobs:
           DESDE: ${{ inputs.desde }}
           HASTA: ${{ inputs.hasta }}
         run: python scripts/ops/previews_players_detail.py
+
+      - name: Equipos del listado de Highlightly
+        if: inputs.listado != ''
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          OUT_FILE: ${{ runner.temp }}/detalle.txt
+          LISTING: ${{ inputs.listado }}
+        run: python scripts/ops/hl_listing_teams.py
 
       - name: Cifrar
         env:
