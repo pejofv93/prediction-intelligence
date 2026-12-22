@@ -279,13 +279,38 @@ async def _bg_daily_report() -> None:
         from google.cloud.firestore_v1.base_query import FieldFilter
         from shared.model_health import (
             check_model_health, format_health_alert, format_daily_report, sent_tier_stats,
+            sports_sent_docs, poly_alert_docs, _sports_alerted_graded, _poly_alerted_graded,
         )
         from shared.shadow_engine import calculate_metrics
         from shared.firestore_client import col
         from alert_manager import send_message
 
-        health = check_model_health()
-        shadow_metrics = calculate_metrics()
+        # 22-dic: cada colección se lee UNA vez y se pasa a quien la usa (antes alerts_sent de
+        # Polymarket y de sports_sent se leían dos veces cada una). Mismo resultado.
+        _sent_docs = _poly_docs = None
+        try:
+            _sent_docs = sports_sent_docs()
+        except Exception as _se:
+            logger.warning("daily-report: error leyendo alerts_sent sports_sent — %s", _se)
+        try:
+            _poly_docs = poly_alert_docs()
+        except Exception as _pe0:
+            logger.warning("daily-report: error leyendo alerts_sent polymarket — %s", _pe0)
+        def _signals(fn, docs):
+            # Si falla, None: check_model_health lo intenta por su cuenta y marca el grupo ERROR
+            # igual que antes.
+            if docs is None:
+                return None
+            try:
+                return fn(docs)
+            except Exception:
+                return None
+
+        health = check_model_health(
+            sports_signals=_signals(_sports_alerted_graded, _sent_docs),
+            poly_signals=_signals(_poly_alerted_graded, _poly_docs),
+        )
+        shadow_metrics = calculate_metrics(poly_alerts=_poly_docs)
 
         # Contar predicciones sports — separando sintéticas (POISSON_SYNTHETIC) de cuotas reales
         pred_stats = {
@@ -325,7 +350,7 @@ async def _bg_daily_report() -> None:
         # ROI por nivel: lo realmente enviado (alerts_sent sports_sent), no el ledger de predictions
         tier_stats: dict = {}
         try:
-            tier_stats = sent_tier_stats()
+            tier_stats = sent_tier_stats(_sent_docs)
         except Exception as _te:
             logger.warning("daily-report: error leyendo alerts_sent por nivel — %s", _te)
 

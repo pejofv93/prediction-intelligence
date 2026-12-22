@@ -410,7 +410,8 @@ def _poly_alert_selection(alert: dict) -> Optional[str]:
         return None
 
 
-def poly_alerted_metrics(resolved_from: datetime = None, resolved_to: datetime = None) -> dict:
+def poly_alerted_metrics(resolved_from: datetime = None, resolved_to: datetime = None,
+                         alerts: list = None) -> dict:
     """
     Polymarket "emitido real": TODAS las alertas enviadas (alerts_sent) graduadas por
     polymarket_resolver, a 1u por alerta y al precio del momento del envío.
@@ -421,14 +422,16 @@ def poly_alerted_metrics(resolved_from: datetime = None, resolved_to: datetime =
     líneas de bankroll siguen saliendo de shadow_trades.
 
     resolved_from/resolved_to acotan por resolved_at (p. ej. resueltas esta semana).
+    alerts: los docs (dicts) ya leídos de alerts_sent type=polymarket; None = leerlos aquí.
     """
     out = {"roi": 0.0, "win_rate": 0.0, "n": 0, "wins": 0, "pnl": 0.0, "pending": 0, "markets": 0,
            "by_direction": {"BUY_YES": {"n": 0, "wins": 0, "pnl": 0.0, "roi": 0.0},
                             "BUY_NO": {"n": 0, "wins": 0, "pnl": 0.0, "roi": 0.0}}}
     markets: set = set()
     try:
-        for doc in iter_all("alerts_sent", where=("type", "==", "polymarket")):
-            a = doc.to_dict() or {}
+        if alerts is None:
+            alerts = [doc.to_dict() or {} for doc in iter_all("alerts_sent", where=("type", "==", "polymarket"))]
+        for a in alerts:
             if a.get("status") not in _POLY_SENT_STATUSES or not a.get("market_id"):
                 continue
             result = a.get("result")
@@ -487,8 +490,9 @@ def period_metrics(trades: list, source: str, closed_from: datetime, closed_to: 
     return out
 
 
-def calculate_metrics(trades: list = None) -> dict:
-    """Calcula métricas de rendimiento. Si trades=None, leerlos de Firestore."""
+def calculate_metrics(trades: list = None, poly_alerts: list = None) -> dict:
+    """Calcula métricas de rendimiento. Si trades=None, leerlos de Firestore.
+    poly_alerts: alerts_sent type=polymarket ya leídas (para poly_alerted_metrics); None = leerlas."""
     try:
         if trades is None:
             # ROI, bankroll y win rate son agregados de POR VIDA — hay que leer la
@@ -525,7 +529,7 @@ def calculate_metrics(trades: list = None) -> dict:
 
         # ROI "emitido real": todas las alertas enviadas (alerts_sent), 1u por alerta.
         # El ledger crudo (_roi_for) mezcla señales legacy nunca alertadas.
-        _emitted = poly_alerted_metrics()
+        _emitted = poly_alerted_metrics(alerts=poly_alerts)
 
         # Win rate
         win_rate = round(len(wins) / len(closed), 4) if closed else 0.0

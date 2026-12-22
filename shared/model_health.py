@@ -43,7 +43,18 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _sports_alerted_graded() -> list[dict]:
+def sports_sent_docs() -> list[dict]:
+    """alerts_sent type=sports_sent (dicts). Quien necesita la lista varias veces (el informe
+    diario) la lee una vez y la pasa a _sports_alerted_graded y sent_tier_stats."""
+    return [doc.to_dict() or {} for doc in iter_all("alerts_sent", where=("type", "==", "sports_sent"))]
+
+
+def poly_alert_docs() -> list[dict]:
+    """alerts_sent type=polymarket (dicts), para leerlas una sola vez por informe."""
+    return [doc.to_dict() or {} for doc in iter_all("alerts_sent", where=("type", "==", "polymarket"))]
+
+
+def _sports_alerted_graded(sent_docs: Optional[list] = None) -> list[dict]:
     """
     [{correct, odds, at}] de lo enviado en Sports y ya graduado.
 
@@ -53,8 +64,7 @@ def _sports_alerted_graded() -> list[dict]:
     al reescribir el doc). Baloncesto sigue por la marca: su doc no se reescribe.
     """
     sent = []
-    for doc in iter_all("alerts_sent", where=("type", "==", "sports_sent")):
-        a = doc.to_dict() or {}
+    for a in (sent_docs if sent_docs is not None else sports_sent_docs()):
         if str(a.get("sport") or "").lower() in ("basketball", "nba"):
             continue  # baloncesto va por la marca (abajo); desde el 14-nov también está aquí
         if a.get("correct") not in (True, False):
@@ -88,7 +98,7 @@ def _sports_alerted_graded() -> list[dict]:
 _TIER_MIN_GRADED = 20  # graduadas por nivel antes de mostrar win rate y ROI
 
 
-def sent_tier_stats() -> dict:
+def sent_tier_stats(sent_docs: Optional[list] = None) -> dict:
     """
     ROI por nivel sobre lo REALMENTE enviado en Sports: alerts_sent type=sports_sent.
 
@@ -103,8 +113,7 @@ def sent_tier_stats() -> dict:
            for t in ("fuerte", "detectada", "moderada")}
     out["tennis_ungraded"] = 0
     since = None
-    for doc in iter_all("alerts_sent", where=("type", "==", "sports_sent")):
-        a = doc.to_dict() or {}
+    for a in (sent_docs if sent_docs is not None else sports_sent_docs()):
         sent_at = _as_utc_dt(a.get("sent_at"))
         if sent_at and (since is None or sent_at < since):
             since = sent_at
@@ -134,11 +143,10 @@ def sent_tier_stats() -> dict:
     return out
 
 
-def _poly_alerted_graded() -> list[dict]:
+def _poly_alerted_graded(poly_docs: Optional[list] = None) -> list[dict]:
     """[{correct, odds, at}] de las alertas Polymarket enviadas y resueltas."""
     out = []
-    for doc in iter_all("alerts_sent", where=("type", "==", "polymarket")):
-        a = doc.to_dict() or {}
+    for a in (poly_docs if poly_docs is not None else poly_alert_docs()):
         if a.get("status") not in _POLY_SENT_STATUSES or a.get("result") not in ("win", "loss"):
             continue
         sel = _poly_alert_selection(a)
