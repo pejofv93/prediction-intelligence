@@ -22,6 +22,9 @@ on:
       listado:
         description: "Opcional: hl_league_listing a volcar (p. ej. SP2_2627; 1 lectura)"
         default: ""
+      prefijo:
+        description: "Opcional: primeros nombres distintos de home_team en hl_match_players con este prefijo (3 lecturas)"
+        default: ""
       dia_hl:
         description: "Opcional: partidos de hl_match_players de la 1ª liga de divs en el día desde (1 lectura por partido)"
         default: ""
@@ -79,6 +82,17 @@ jobs:
           DIV: ${{ inputs.divs }}
           FECHA: ${{ inputs.desde }}
         run: python scripts/ops/hl_day_teams.py
+
+      - name: Nombres de equipo por prefijo
+        if: inputs.prefijo != ''
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          OUT_FILE: ${{ runner.temp }}/detalle.txt
+          PREFIJO: ${{ inputs.prefijo }}
+          N: "3"
+        run: python scripts/ops/hl_name_prefix.py
 
       - name: Cifrar
         env:
