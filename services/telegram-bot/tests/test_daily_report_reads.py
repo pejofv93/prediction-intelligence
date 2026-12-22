@@ -87,9 +87,20 @@ def test_resultado_identico_y_una_lectura_por_tipo():
 
 
 def test_bg_daily_report_lee_cada_tipo_una_vez():
+    """Fase 2: Polymarket y shadow_trades por la copia incremental; sports_sent, una lectura. El
+    resultado (mensaje enviado) es el mismo que leyendo todo como antes."""
     import main
+    import shared.report_docs_cache as rdc
     calls: list = []
     fake = _fake_iter_all(calls)
+    trades = {f"t{i}": t for i, t in enumerate(_trades())}
+    trades[se._RETROACTIVE_DOC] = {"marker": True}
+
+    def fake_load(name, coll, where=None, **_):
+        calls.append(f"copia:{name}")
+        if coll == "shadow_trades":
+            return dict(trades)
+        return {f"p{i}": d for i, d in enumerate(_poly())}
     sent_msgs: list = []
 
     async def _send(text, **_):
@@ -106,6 +117,13 @@ def test_bg_daily_report_lee_cada_tipo_una_vez():
          patch.object(se, "_iter_all_shadow_trades", lambda: _trades()), \
          patch("shared.firestore_client.col", coll), \
          patch("alert_manager.send_message", AsyncMock(side_effect=_send)):
-        asyncio.run(main._bg_daily_report())
-    assert sorted(calls) == ["polymarket", "sports_sent"]
-    assert sent_msgs
+        # Antes (lectura completa de todo): referencia.
+        with patch.object(rdc, "load", side_effect=RuntimeError("sin copia")):
+            asyncio.run(main._bg_daily_report())
+        before = list(sent_msgs)
+        calls.clear()
+        sent_msgs.clear()
+        with patch.object(rdc, "load", fake_load):
+            asyncio.run(main._bg_daily_report())
+    assert sorted(calls) == ["copia:poly_alerts", "copia:shadow_trades", "sports_sent"]
+    assert sent_msgs and sent_msgs == before
