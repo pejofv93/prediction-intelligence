@@ -1,0 +1,59 @@
+# SOLO LECTURA (manual): ¿aciertan las píldoras con ⭐ y las líneas destacadas lo que prometen?
+# scripts/ops/stars_calibration.py. ~2.000 lecturas de Firestore (graduaciones + fichas + partidos de
+# jugadores de fútbol de los días con fichas); baloncesto (jugadores) desde la caché de Actions (0).
+# Log: solo agregados por deporte y mercado.
+name: stars-calibration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  medir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx scipy
+
+      - name: Caché de jugadores NBA
+        uses: actions/cache/restore@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}
+          restore-keys: nba-players-v1-
+
+      - name: Caché de jugadores Euroliga
+        uses: actions/cache/restore@v4
+        with:
+          path: eur_players_cache
+          key: eur-players-v1-${{ github.run_id }}
+          restore-keys: eur-players-v1-
+
+      - name: Caché de jugadores ACB
+        uses: actions/cache/restore@v4
+        with:
+          path: acb_players_cache
+          key: acb-players-v1-${{ github.run_id }}
+          restore-keys: acb-players-v1-
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Medir
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          BASKET_CACHES: "NBA=nba_players_cache,EUR=eur_players_cache,ACB=acb_players_cache"
+        run: python scripts/ops/stars_calibration.py
