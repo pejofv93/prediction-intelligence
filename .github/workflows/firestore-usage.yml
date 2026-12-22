@@ -18,6 +18,9 @@ on:
       partes:
         description: "desglose: partes 1,2,3,4 (procesos, métodos, colecciones, índices)"
         default: "1,2,3,4"
+      muestra:
+        description: "desglose parte 3: documentos de muestra por colección (0 = solo count())"
+        default: "40"
 
 permissions:
   contents: read
@@ -55,6 +58,7 @@ jobs:
         env:
           DAYS: ${{ inputs.days }}
           PARTS: ${{ inputs.partes }}
+          SAMPLE: ${{ inputs.muestra }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
@@ -63,5 +67,6 @@ jobs:
         run: |
           [[ "$DAYS" =~ ^[0-9]{1,2}$ ]] && [ "$DAYS" -le 30 ] || { echo "days inválido"; exit 1; }
           [[ "$PARTS" =~ ^[1-4](,[1-4])*$ ]] || { echo "partes inválido"; exit 1; }
+          [[ "$SAMPLE" =~ ^[0-9]{1,3}$ ]] && [ "$SAMPLE" -le 100 ] || { echo "muestra inválida (0-100)"; exit 1; }
           pip install -q google-cloud-firestore
           TOKEN=$(gcloud auth print-access-token) PROJECT=prediction-intelligence python scripts/ops/firestore_breakdown.py

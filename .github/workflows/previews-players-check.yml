@@ -1,0 +1,45 @@
+# SOLO LECTURA (manual, sin cron): fichas de liga entre dos fechas con sección de jugadores y cada
+# mercado nuevo, por liga (scripts/ops/previews_players_check.py). ≈ 1 lectura de Firestore por
+# ficha del rango. Log: solo recuentos. No escribe nada.
+name: previews-players-check
+
+on:
+  workflow_dispatch:
+    inputs:
+      desde:
+        description: "Fecha de partido desde (AAAA-MM-DD)"
+        required: true
+      hasta:
+        description: "Fecha de partido hasta (AAAA-MM-DD)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Jugadores en las fichas de liga
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          DESDE: ${{ inputs.desde }}
+          HASTA: ${{ inputs.hasta }}
+        run: python scripts/ops/previews_players_check.py

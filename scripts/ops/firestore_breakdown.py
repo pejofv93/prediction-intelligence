@@ -324,6 +324,25 @@ def _index_size(name_size: int, field: str, v, out: dict, top: str) -> None:
 def part3() -> None:
     from google.cloud import firestore
     db = firestore.Client(project=os.environ.get("GOOGLE_CLOUD_PROJECT") or PROJECT)
+    if SAMPLE <= 0:
+        # Solo recuento (22-dic): count() por colección, 1 lectura por cada 1.000 documentos (mínimo
+        # 1). Sin muestra ni subcolecciones: el tamaño se estima fuera con la medida anterior.
+        print("\n== 3. Documentos por colección (solo count())")
+        counts = []
+        for c in db.collections():
+            cid = c.id
+            shown = cid[len(PREFIX):] if PREFIX and cid.startswith(PREFIX) else cid
+            shown = shown if NAME_OK.match(shown) else "<dinámico>"
+            try:
+                counts.append((shown, int(c.count().get()[0][0].value)))
+            except Exception as e:
+                print(f"  {shown}: count falló ({type(e).__name__})")
+        for shown, n in sorted(counts, key=lambda r: -r[1]):
+            print(f"  {shown[:40]:40} {_fmt(n):>9}")
+        total = sum(n for _, n in counts)
+        print(f"  TOTAL: {_fmt(total)} documentos en {len(counts)} colecciones "
+              f"(≈{sum(max(1, -(-n // 1000)) for _, n in counts)} lecturas)")
+        return
     print(f"\n== 3. Tamaño por colección (muestra de hasta {SAMPLE} docs por colección; estimación)")
     rows = []
     subcols: dict[str, int] = defaultdict(int)
