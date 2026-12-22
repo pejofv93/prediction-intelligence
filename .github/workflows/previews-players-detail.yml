@@ -22,6 +22,9 @@ on:
       listado:
         description: "Opcional: hl_league_listing a volcar (p. ej. SP2_2627; 1 lectura)"
         default: ""
+      dia_hl:
+        description: "Opcional: partidos de hl_match_players de la 1ª liga de divs en el día desde (1 lectura por partido)"
+        default: ""
 
 permissions:
   contents: read
@@ -65,6 +68,17 @@ jobs:
           OUT_FILE: ${{ runner.temp }}/detalle.txt
           LISTING: ${{ inputs.listado }}
         run: python scripts/ops/hl_listing_teams.py
+
+      - name: Equipos de hl_match_players de un día
+        if: inputs.dia_hl == 'si'
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          OUT_FILE: ${{ runner.temp }}/detalle.txt
+          DIV: ${{ inputs.divs }}
+          FECHA: ${{ inputs.desde }}
+        run: python scripts/ops/hl_day_teams.py
 
       - name: Cifrar
         env:
