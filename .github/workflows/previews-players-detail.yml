@@ -1,0 +1,73 @@
+# SOLO LECTURA (manual): detalle de las fichas de liga sin jugadores o sin mercados nuevos de unas
+# ligas y fechas (scripts/ops/previews_players_detail.py). ≈ 1 lectura por ficha. El detalle lleva
+# nombres: sale en un artefacto cifrado con la clave pública que se pasa (RSA OAEP + AES-256),
+# retenido 1 día. Log: solo recuentos.
+name: previews-players-detail
+
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey_b64:
+        description: "Clave pública RSA (PEM en base64, una línea)"
+        required: true
+      divs:
+        description: "Ligas separadas por comas (p. ej. SP2,I1)"
+        required: true
+      desde:
+        description: "Fecha de partido desde (AAAA-MM-DD)"
+        required: true
+      hasta:
+        description: "Fecha de partido hasta (AAAA-MM-DD)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Detalle
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          OUT_FILE: ${{ runner.temp }}/detalle.txt
+          DIVS: ${{ inputs.divs }}
+          DESDE: ${{ inputs.desde }}
+          HASTA: ${{ inputs.hasta }}
+        run: python scripts/ops/previews_players_detail.py
+
+      - name: Cifrar
+        env:
+          PUBKEY_B64: ${{ inputs.pubkey_b64 }}
+        run: |
+          mkdir -p enc
+          echo "$PUBKEY_B64" | base64 -d > "$RUNNER_TEMP/pub.pem"
+          openssl rand -hex 32 > "$RUNNER_TEMP/k"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/detalle.txt" \
+            -out enc/detalle.txt.enc -pass file:"$RUNNER_TEMP/k"
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" \
+            -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out enc/k.enc
+          shred -u "$RUNNER_TEMP/detalle.txt" "$RUNNER_TEMP/k"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: previews-detail-enc
+          path: enc/
+          retention-days: 1
