@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 JOB = re.compile(r"lecturas Firestore ([a-z0-9_.\-]+): (\d+) documentos; por colección: ([^;]*)")
 RUNNER = re.compile(r"lecturas de Firestore: (\d+) documentos; por colección: ([^;]*)")
 ROUTES = re.compile(r"lecturas Firestore \(([a-z0-9_\-]+)\) (\d+) documentos en \d+ min; por ruta: (.*)$")
-ROUTE = re.compile(r"(\S+)=(\d+) \[([^\]]*)\]")
+ROUTE = re.compile(r"(<sin ruta>|<otra>|\S+)=(\d+) \[([^\]]*)\]")
 NAME = re.compile(r"^[A-Za-z0-9_<>\-/. ]{1,64}$")
 
 
