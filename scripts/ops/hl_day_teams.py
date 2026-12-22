@@ -32,6 +32,11 @@ def main() -> int:
         with open(out, "a", encoding="utf-8") as f:
             f.write(f"\n== hl_match_players {div} {day}: {n} partidos\n" + "\n".join(lines) + "\n")
     print(f"hl_match_players {div} {day}: {n} partidos")
+    for season in ("2627", "2526", "2425"):
+        for v in (season, int(season)):
+            c = int(col("hl_match_players").where(filter=FieldFilter("div", "==", div))
+                    .where(filter=FieldFilter("season", "==", v)).count().get()[0][0].value)
+            print(f"hl_match_players {div} season={v!r}: {c} partidos")
     return 0
 
 
