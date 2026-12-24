@@ -1,22 +1,30 @@
-# Archivo de Polymarket (22-dic, OK del usuario): historial de precios > corte_dias y mercados cerrados.
-# SOLO LECTURA: no borra nada (scripts/ops/poly_archive_export.py). solo_contar=si: solo recuentos
+# Archivo de Polymarket (22-dic, OK del usuario): historial de precios anterior al corte y mercados cerrados.
+# SOLO LECTURA: no borra nada (scripts/ops/poly_archive_export.py). parte=contar: solo recuentos
 # (~1 lectura por cada 1.000 documentos). Si no: una lectura por documento exportado (precios) y por
 # documento de poly_markets. La copia sale cifrada (RSA OAEP + AES-256) como artefacto retenido 3 días,
-# para bajarla al PC. Log: solo números. Manual.
+# para bajarla al PC. Log: solo números y fechas. Manual.
+# 24-dic: por partes con tope de lecturas (parte=precios con cursor «desde», parte=mercados aparte)
+# para que ningún día pase de 50.000 lecturas contando todo.
 name: poly-archive-export
 
 on:
   workflow_dispatch:
     inputs:
       pubkey_b64:
-        description: "Clave pública RSA (PEM en base64, una línea); vacío si solo_contar=si"
+        description: "Clave pública RSA (PEM en base64, una línea); vacío si parte=contar"
         default: ""
-      corte_dias:
-        description: "Historial de precios anterior a hoy menos estos días (30-3650)"
-        default: "30"
-      solo_contar:
-        description: "si = solo recuentos, sin exportar"
-        default: "si"
+      parte:
+        description: "contar (recuentos) · precios (historial con cursor) · mercados (poly_markets)"
+        default: "contar"
+      corte_fecha:
+        description: "Corte fijo AAAA-MM-DD (precios anteriores; igual en todas las partes)"
+        default: "2026-11-24"
+      desde:
+        description: "parte=precios: timestamp exclusivo de inicio (SIGUIENTE DESDE de la parte anterior; vacío = desde el principio)"
+        default: ""
+      tope:
+        description: "Máximo de documentos leídos en esta parte (1-15000)"
+        default: "8000"
 
 permissions:
   contents: read
@@ -46,15 +54,20 @@ jobs:
           FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
           OUT_DIR: ${{ runner.temp }}/poly_archive
           IDS_DIR: poly_archive_ids
-          CORTE_DIAS: ${{ inputs.corte_dias }}
-          SOLO_CONTAR: ${{ inputs.solo_contar }}
+          PARTE: ${{ inputs.parte }}
+          CORTE_FECHA: ${{ inputs.corte_fecha }}
+          DESDE: ${{ inputs.desde }}
+          TOPE: ${{ inputs.tope }}
           PYTHONIOENCODING: utf-8
         run: |
-          [[ "$CORTE_DIAS" =~ ^[0-9]{2,4}$ ]] || { echo "corte_dias inválido"; exit 1; }
+          [[ "$PARTE" =~ ^(contar|precios|mercados)$ ]] || { echo "parte inválida"; exit 1; }
+          [[ "$CORTE_FECHA" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "corte_fecha inválida"; exit 1; }
+          [[ -z "$DESDE" || "$DESDE" =~ ^[0-9T:.+-]{10,40}$ ]] || { echo "desde inválido"; exit 1; }
+          [[ "$TOPE" =~ ^[0-9]{1,5}$ ]] || { echo "tope inválido"; exit 1; }
           python scripts/ops/poly_archive_export.py
 
       - name: Cifrar
-        if: inputs.solo_contar != 'si'
+        if: inputs.parte != 'contar'
         env:
           PUBKEY_B64: ${{ inputs.pubkey_b64 }}
         run: |
@@ -71,7 +84,7 @@ jobs:
           ls -l enc | awk 'NR>1{print $5, $9}'
 
       - uses: actions/upload-artifact@v4
-        if: inputs.solo_contar != 'si'
+        if: inputs.parte != 'contar'
         with:
           name: poly-archive-enc
           path: enc/
