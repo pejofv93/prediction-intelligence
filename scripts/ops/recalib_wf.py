@@ -69,7 +69,46 @@ def apply(p: float, ab: tuple[float, float]) -> float:
     return sigmoid(ab[0] + ab[1] * logit(p))
 
 
-def walk_forward(rows: list[tuple], key, blocks: int = BLOCKS, min_train: int = MIN_TRAIN) -> list[tuple]:
+# Corrección solo de un tramo (24-dic, pedido del usuario para las mitades: 0,6-0,7 previsto 64 % → real
+# 61-62 %, que Platt no arregla). p' = p − d·w(p): w = 1 dentro de [BAND_LO, BAND_HI], baja en línea recta a
+# 0 en RAMP por cada lado (sin saltos ni cambios de orden: |d| < RAMP). d = media de (p − y) de las filas
+# de entrenamiento con p en [BAND_LO, BAND_HI); con menos de MIN_BAND filas, d = 0.
+BAND_LO, BAND_HI, RAMP = 0.60, 0.70, 0.05
+MIN_BAND = 200
+MAX_D = 0.045
+
+
+def band_fit(ps, ys) -> tuple[float, int]:
+    xs = [(p, y) for p, y in zip(ps, ys) if BAND_LO <= p < BAND_HI]
+    if len(xs) < MIN_BAND:
+        return 0.0, len(xs)
+    d = sum(p - y for p, y in xs) / len(xs)
+    return max(-MAX_D, min(MAX_D, d)), len(xs)
+
+
+def band_apply(p: float, dn: tuple[float, int]) -> float:
+    d = dn[0]
+    if BAND_LO <= p <= BAND_HI:
+        w = 1.0
+    elif BAND_LO - RAMP < p < BAND_LO:
+        w = (p - (BAND_LO - RAMP)) / RAMP
+    elif BAND_HI < p < BAND_HI + RAMP:
+        w = ((BAND_HI + RAMP) - p) / RAMP
+    else:
+        w = 0.0
+    return p - d * w
+
+
+def fmt_platt(v) -> str:
+    return f"a={v[0]:+.3f} b={v[1]:.3f} (n={v[2]})"
+
+
+def fmt_band(v) -> str:
+    return f"d={v[0]:+.3f} (filas en el tramo {v[1]}, total {v[2]})"
+
+
+def walk_forward(rows: list[tuple], key, blocks: int = BLOCKS, min_train: int = MIN_TRAIN,
+                 fit=platt_fit, app=apply) -> list[tuple]:
     """[(grupo, fila, p_antes, p_después)] de las filas evaluadas (todas menos el primer trozo de cada
     grupo). key(fila) → grupo. Orden de las filas = orden temporal dentro del grupo."""
     groups: dict = defaultdict(list)
@@ -84,18 +123,18 @@ def walk_forward(rows: list[tuple], key, blocks: int = BLOCKS, min_train: int = 
             if lo >= hi:
                 continue
             train = rs[:lo]
-            ab = platt_fit([r[6] for r in train], [r[4] for r in train]) if len(train) >= min_train else None
+            ab = fit([r[6] for r in train], [r[4] for r in train]) if len(train) >= min_train else None
             for r in rs[lo:hi]:
-                out.append((g, r, r[6], r[6] if ab is None else apply(r[6], ab)))
+                out.append((g, r, r[6], r[6] if ab is None else app(r[6], ab)))
     return out
 
 
-def final_params(rows: list[tuple], key, min_train: int = MIN_TRAIN) -> dict:
+def final_params(rows: list[tuple], key, min_train: int = MIN_TRAIN, fit=platt_fit) -> dict:
     """{grupo: (a, b, n)} ajustado con todas las filas (lo que se aplicaría); None si hay pocas."""
     groups: dict = defaultdict(list)
     for r in rows:
         groups[key(r)].append(r)
-    return {g: (platt_fit([r[6] for r in rs], [r[4] for r in rs]) + (len(rs),)) if len(rs) >= min_train else None
+    return {g: (fit([r[6] for r in rs], [r[4] for r in rs]) + (len(rs),)) if len(rs) >= min_train else None
             for g, rs in groups.items()}
 
 
@@ -141,7 +180,8 @@ def bins_table(evals: list[tuple], which: str = "before") -> dict:
     return {k: (n, s / n, y / n) for k, (n, s, y) in acc.items()}
 
 
-def report(title: str, evals: list[tuple], params: dict) -> list[str]:
+def report(title: str, evals: list[tuple], params: dict, fmt=fmt_platt,
+           formula: str = "p' = σ(a + b·logit p)", first_bin: int = 3) -> list[str]:
     """Líneas de texto: tabla antes/después por grupo, tramos 0,6-0,9 y parámetros propuestos."""
     pct = lambda v: "   —" if v is None else f"{100 * v:4.0f}%"  # noqa: E731
     lines = [f"\n== {title}",
@@ -153,18 +193,18 @@ def report(title: str, evals: list[tuple], params: dict) -> list[str]:
                      f" |    {s['brier_before']:.4f} {s['brier_after']:.4f} {ref}"
                      f" | {s['pill_n']:9d}  {pct(s['pill_before'])}  {pct(s['pill_after'])}  {pct(s['pill_real'])}")
     before, after = bins_table(evals, "before"), bins_table(evals, "after")
-    lines.append("   tramos (P antes → real | P después → real), solo 0,6-1,0:")
+    lines.append(f"   tramos (P antes → real | P después → real), desde {BINS[first_bin][0]:.1f}:")
     for g in sorted({k[0] for k in before} | {k[0] for k in after}, key=str):
         cells = []
-        for lo, hi in BINS[3:]:
+        for lo, hi in BINS[first_bin:]:
             t = f"{lo:.1f}-{min(hi, 1.0):.1f}"
             b, a = before.get((g, t)), after.get((g, t))
             cb = f"{b[0]} {100 * b[1]:.0f}→{100 * b[2]:.0f}" if b else "—"
             ca = f"{a[0]} {100 * a[1]:.0f}→{100 * a[2]:.0f}" if a else "—"
             cells.append(f"{t}: {cb} | {ca}")
         lines.append(f"   {str(g):28s} " + " · ".join(cells))
-    lines.append("   parámetros propuestos (todas las filas): p' = σ(a + b·logit p)")
+    lines.append(f"   parámetros propuestos (todas las filas): {formula}")
     for g, v in sorted(params.items(), key=lambda kv: str(kv[0])):
         lines.append(f"   {str(g):28s} " + ("pocas filas: sin cambio" if v is None
-                                              else f"a={v[0]:+.3f} b={v[1]:.3f} (n={v[2]})"))
+                                              else fmt(v)))
     return lines

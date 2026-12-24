@@ -49,3 +49,23 @@ def test_pocas_filas_sin_cambio():
     assert rw.final_params(rows, lambda r: r[2])["m"] is None
     assert all(pb == pa for _, _, pb, pa in rw.walk_forward(rows, lambda r: r[2]))
     assert any("pocas filas" in ln for ln in rw.report("t", [], {"m": None}))
+
+
+def test_correccion_de_tramo_monotona_y_walk_forward():
+    import random
+    random.seed(3)
+    # filas con p en 0,6-0,7 que aciertan 3 puntos menos de lo previsto; fuera del tramo, calibradas
+    rows = []
+    for k in range(4000):
+        p = random.uniform(0.3, 0.9)
+        real = p - 0.03 if 0.6 <= p < 0.7 else p
+        rows.append(("s", "L", "m", 0.5, int(random.random() < real), None, p, k))
+    d, n = rw.band_fit([r[6] for r in rows], [r[4] for r in rows])
+    assert 0.0 < d < 0.06 and n > 500
+    ps = [rw.band_apply(x / 1000, (d, n)) for x in range(500, 800)]
+    assert ps == sorted(ps)                                         # sin cambios de orden
+    assert rw.band_apply(0.65, (d, n)) == 0.65 - d and rw.band_apply(0.8, (d, n)) == 0.8
+    ev = rw.walk_forward(rows, lambda r: r[2], fit=rw.band_fit, app=rw.band_apply)
+    lines = rw.report("t", ev, rw.final_params(rows, lambda r: r[2], fit=rw.band_fit), fmt=rw.fmt_band,
+                      formula="tramo", first_bin=2)
+    assert any("d=+" in ln for ln in lines)
