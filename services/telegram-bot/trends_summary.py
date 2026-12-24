@@ -194,6 +194,11 @@ def pill_line_ok(key: str, line: float) -> bool:
     return line != 0.5 or key == "goals" or key in HALF_WHEN
 
 
+# Sin ⭐ (24-dic, medición de las ⭐, decisión del usuario): la línea añadida por la ficha («extra»,
+# no validada en backtest) y los rebotes de baloncesto (equipo y jugador) hasta recalibrarlos.
+NO_STAR_BASKET = frozenset({"reb"})
+
+
 def match_pills(p: dict, all_markets: Optional[bool] = None) -> list[dict]:
     if p.get("low_sample"):
         return []
@@ -206,7 +211,7 @@ def match_pills(p: dict, all_markets: Optional[bool] = None) -> list[dict]:
             continue
         for side, team in (("home", home), ("away", away)):
             blk = (b.get("lines") or {}).get(side) or {}
-            star = _edge(blk)
+            star = _edge(blk) and not (is_basket(p) and key in NO_STAR_BASKET)
             if not star and not every:
                 continue
             lines = [v for v in (blk.get("lines") or {}).values()
@@ -214,6 +219,9 @@ def match_pills(p: dict, all_markets: Optional[bool] = None) -> list[dict]:
             if not lines:
                 continue
             v = max(lines, key=lambda x: x["line"])
+            star = star and not v.get("extra")
+            if not star and not every:
+                continue
             out.append({"team": team, "key": key, "line": v["line"], "p": v["p_model"], "star": star})
     return sorted(out, key=lambda x: -x["p"])[:PILL_MAX_N]
 
@@ -245,6 +253,20 @@ def pick_player_pill(pill: Optional[dict], all_markets: Optional[bool] = None) -
         return pill
     alt = pill.get("edge_best")
     return alt if alt and alt.get("player") else None
+
+
+def unstar_basket_pill(pill: Optional[dict]) -> Optional[dict]:
+    """Píldora de jugador de baloncesto sin ⭐ en los mercados de NO_STAR_BASKET (también la alternativa
+    validada «edge_best»: una de rebotes deja de contar como validada). No cambia la ficha guardada."""
+    if not pill:
+        return pill
+    out = dict(pill)
+    if out.get("stat") in NO_STAR_BASKET:
+        out["edge"] = False
+    alt = out.get("edge_best")
+    if alt and alt.get("stat") in NO_STAR_BASKET:
+        out["edge_best"] = None
+    return out
 
 
 def player_pill_html(x: dict) -> str:
@@ -296,7 +318,7 @@ def match_block(p: dict, pills: list[dict] | None = None, all_markets: Optional[
             out.append(player_pill_html(pp_pill))
     # Píldora de jugador de la NBA, la Euroliga y la ACB (np-v1): la añade el runner a la ficha; como
     # mucho 1 por partido. ACB desde el 18-dic (allsportsapi2), en cuanto exista np-v1-ACB_backtest.
-    np_pill = pick_player_pill(p.get("np_pill"), every) if is_basket(p) else None
+    np_pill = pick_player_pill(unstar_basket_pill(p.get("np_pill")), every) if is_basket(p) else None
     if np_pill:
         out.append(np_pill_html(np_pill))
     return "\n".join(out)

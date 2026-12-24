@@ -505,3 +505,30 @@ def test_vista_previa_dos_criterios_sin_enviar():
 def test_dia_de_madrid_elegido():
     d, lo, hi = ts.window_for_day(date(2026, 7, 1))
     assert lo == datetime(2026, 6, 30, 22, tzinfo=UTC) and hi == datetime(2026, 7, 1, 22, tzinfo=UTC)
+
+
+def test_sin_estrella_en_linea_anadida_y_rebotes_de_baloncesto():
+    # 24-dic (medición de las ⭐): línea añadida por la ficha («extra») y rebotes de baloncesto, sin ⭐.
+    p = _preview()
+    _edge(p, "corners", "home")
+    p["stats"]["corners"]["lines"]["home"]["lines"]["over_5.5"]["extra"] = True
+    assert ts.match_pills(p, False) == []                                         # criterio solo-validadas
+    assert [(x["line"], x["star"]) for x in ts.match_pills(p, True)] == [(5.5, False)]
+    b = _basket()
+    _edge(b, "reb", "home")
+    _edge(b, "ast", "home")
+    stars = {x["key"]: x["star"] for x in ts.match_pills(b, True) if x["team"] == "Zorrovia Norte"}
+    assert (stars["reb"], stars["ast"]) == (False, True)
+    assert [x["key"] for x in ts.match_pills(b, False)] == ["ast"]
+
+
+def test_pildora_jugador_rebotes_baloncesto_sin_estrella():
+    pill = {"player": "Cata Tres", "team": "Zorrovia", "stat": "reb", "line": 6.5, "p": 0.7, "edge": True,
+            "edge_best": None}
+    b = {**_basket(), "np_pill": pill}
+    assert "Cata Tres" not in ts.match_block(b, [], False)
+    assert "\nCata Tres (Zorrovia) más de <b>6,5</b> rebotes · <b>70 %</b>" in ts.match_block(b, [], True)
+    alt = {"player": "Dani Dos", "team": "Zorrovia", "stat": "ast", "line": 4.5, "p": 0.66, "edge": True}
+    b["np_pill"] = {**pill, "edge_best": alt}
+    assert "⭐ Dani Dos (Zorrovia)" in ts.match_block(b, [], False)
+    assert pill["edge"] is True                                                   # la ficha guardada no cambia

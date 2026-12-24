@@ -837,7 +837,10 @@ def web_match(p: dict) -> dict:
                               # línea principal: la de P(más) más cercana al 50 % (las fichas
                               # antiguas no la traen guardada: se calcula con sus líneas)
                               "main": blk.get("main_line") or mp.main_line(blk["lines"]),
+                              # 5º elemento 1 = línea añadida por la ficha (la más cercana al 50 %,
+                              # no validada en backtest): la web no le pone ⭐ ni ★ (24-dic).
                               "lines": [[ln["line"], ln["p_model"], ln["p_league"], ln.get("league_n")]
+                                        + ([1] if ln.get("extra") else [])
                                         for ln in sorted(blk["lines"].values(), key=lambda x: x["line"])]}
                        for side, blk in b["lines"].items()},
         }

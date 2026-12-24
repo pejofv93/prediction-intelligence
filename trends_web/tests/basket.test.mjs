@@ -95,3 +95,22 @@ test("un grupo de baloncesto que falla se cambia por un aviso y el fútbol se pi
     console.warn = warn;
   }
 });
+
+test("24-dic: sin ⭐ en rebotes de baloncesto ni en la línea añadida por la ficha", () => {
+  const m = basketMatch();
+  for (const s of ["pts", "reb", "ast", "fg3m"])        // fuera las píldoras de 80 % del partido base
+    for (const side of ["home", "away"]) m.stats[s].blocks[side] = blk("solo referencia", [[80.5, 0.5]]);
+  m.stats.reb.blocks.home = blk("ventaja medida", [[40.5, 0.75]]);
+  m.stats.ast.blocks.home = blk("ventaja medida", [[20.5, 0.74, null, null, 1]]);   // añadida
+  m.stats.pts.blocks.home = blk("ventaja medida", [[70.5, 0.73]]);
+  const byP = Object.fromEntries(api.matchPills(m).map((x) => [x.p, x.star]));
+  assert.deepEqual([byP[0.75], byP[0.74], byP[0.73]], [false, false, true]);
+});
+
+test("24-dic: la ★ destacada nunca cae en una línea añadida", () => {
+  const pts = (p, l) => (p == null || l == null ? null : Math.round((p - l) * 100));
+  const fn = new Function("pts", `${pick(/const STANDOUT_PTS[\s\S]*?return best;\s*\}/)}; return standoutLine;`)(pts);
+  const b = { highlight: true, lines: [[5.5, 0.70, 0.55, 100], [6.5, 0.50, 0.20, 100, 1]] };
+  assert.deepEqual(fn(b), { ln: 5.5, gap: 15 });
+  assert.equal(fn({ highlight: true, lines: [[6.5, 0.50, 0.20, 100, 1]] }), null);
+});

@@ -235,7 +235,8 @@ const STANDOUT_PTS = 10;
 function standoutLine(block) {
   if (!block.highlight) return null;
   let best = null;
-  for (const [ln, pm, pl] of block.lines) {
+  for (const [ln, pm, pl, , extra] of block.lines) {
+    if (extra) continue;                    // añadida por la ficha: sin ★ (24-dic, medición ⭐)
     const gap = pts(pm, pl);
     if (gap != null && Math.abs(gap) >= STANDOUT_PTS && (!best || Math.abs(gap) > Math.abs(best.gap)))
       best = { ln, gap };
@@ -361,6 +362,11 @@ function pillBody(team, stat, ln) {
       : [`${team} `, el("b", { text: "marca" }), HALF_WHEN[stat]];
   return [`${team} más de `, el("b", { text: num(ln) }), ` ${PILL_NOUN[stat]}`];
 }
+// Sin ⭐ (24-dic, medición de las ⭐, decisión del usuario): la línea añadida por la ficha (no se
+// validó en backtest) y los rebotes de baloncesto hasta recalibrarlos (aciertan 63 % con 73 % previsto).
+const NO_STAR_BASKET = new Set(["reb"]);
+const pillStar = (m, stat, blk, extra) =>
+  blk.label === "ventaja medida" && !extra && !(isBasket(m) && NO_STAR_BASKET.has(stat));
 function matchPills(m) {
   if (m.low_sample) return [];
   const out = [];
@@ -371,8 +377,8 @@ function matchPills(m) {
       const blk = s.blocks[side] || {};
       const ok = (blk.lines || []).filter(([ln, pm]) => pm >= PILL_MIN && pm <= PILL_MAX && (ln !== 0.5 || ZERO_HALF_OK(stat)));
       if (!ok.length) continue;
-      const [ln, pm] = ok.reduce((x, y) => (y[0] > x[0] ? y : x));
-      out.push({ side, body: pillBody(m[side], stat, ln), p: pm, star: blk.label === "ventaja medida" });
+      const [ln, pm, , , extra] = ok.reduce((x, y) => (y[0] > x[0] ? y : x));
+      out.push({ side, body: pillBody(m[side], stat, ln), p: pm, star: pillStar(m, stat, blk, extra) });
     }
   }
   return out.sort((a, b) => b.p - a.p).slice(0, PILL_MAX_N);
