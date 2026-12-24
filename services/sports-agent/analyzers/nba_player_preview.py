@@ -436,20 +436,25 @@ OUT_STATUSES = {"out", "suspension"}
 MAX_PLAYERS = 5
 PILL_MIN, PILL_MAX = 0.60, 0.90
 
-# Calibración de puntos SOLO en la ficha (24-dic, OK del usuario; el backtest no cambia). Backtest np-v1,
-# tramo 0,8-1,0 de puntos: NBA 0,89 previsto → 0,83 real; Euroliga 0,88 → 0,82. Por encima de
-# CALIB_FROM se comprime en línea recta para que la P media prevista del tramo pase a la real; por
-# debajo no se toca (sin medida). ACB sin medida: igual. Provisional hasta la recalibración completa.
-CALIB_FROM = 0.80
-PTS_CALIB = {"NBA": (0.89, 0.83), "EUR": (0.88, 0.82)}
+# Calibración SOLO en la ficha (el backtest no cambia). 24-dic (OK del usuario): ajuste de Platt
+# p' = σ(a + b·logit p) sobre P(más), parámetros del backtest np-v1 con todas las líneas, validado
+# walk-forward (cada trozo corregido solo con lo anterior): puntos NBA y Euroliga, rebotes NBA.
+# Sustituye a la compresión lineal provisional del tramo 0,8-1,0. Asistencias, triples, rebotes de
+# la Euroliga (b ≈ 1) y ACB (sin medida) no se tocan.
+PLATT = {("NBA", "pts"): (0.024, 0.823),
+         ("EUR", "pts"): (0.038, 0.866),
+         ("NBA", "reb"): (-0.036, 0.950)}
+_P_EPS = 1e-6
 
 
 def calibrate(p: float, league: Optional[str], stat: str) -> float:
-    """P(más) de la ficha calibrada (solo puntos de NBA y Euroliga por encima de CALIB_FROM)."""
-    if stat != "pts" or league not in PTS_CALIB or p <= CALIB_FROM:
+    """P(más) de la ficha calibrada con Platt (solo los pares liga-estadística de PLATT)."""
+    ab = PLATT.get((league, stat))
+    if ab is None:
         return p
-    pred, real = PTS_CALIB[league]
-    return CALIB_FROM + (p - CALIB_FROM) * (real - CALIB_FROM) / (pred - CALIB_FROM)
+    q = min(max(p, _P_EPS), 1 - _P_EPS)
+    z = ab[0] + ab[1] * math.log(q / (1 - q))
+    return 1 / (1 + math.exp(-z))
 
 
 def _athlete_id(ath: dict) -> str:
@@ -510,7 +515,7 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
     17-dic (criterio nuevo del usuario: la ⭐ es solo una marca): entran todos los mercados, no solo
     los de ⭐. La píldora lleva "edge" (¿mercado con ⭐?) y, si la mejor no lo está pero hay alguna
     con ⭐, la mejor con ⭐ en "edge_best" (Telegram la usa mientras siga con el criterio «solo ⭐»).
-    league: "NBA", "EUR" o "ACB" para la calibración de puntos (calibrate); None = sin calibrar."""
+    league: "NBA", "EUR" o "ACB" para la calibración (calibrate); None = sin calibrar."""
     injuries = injuries or {}
     out: dict = {"home": [], "away": []}
     best = best_edge = None

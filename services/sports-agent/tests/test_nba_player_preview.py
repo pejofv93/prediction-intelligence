@@ -209,13 +209,19 @@ def test_eur_positions_y_temporadas():
     assert npp.metrics_doc("EUR") == "np-v1-EUR_backtest"
 
 
-def test_calibracion_puntos_solo_ficha_nba_y_euroliga():
-    # 24-dic: tramo 0,8-1,0 de puntos, previsto → real (NBA 0,89 → 0,83; Euroliga 0,88 → 0,82).
-    assert abs(npp.calibrate(0.89, "NBA", "pts") - 0.83) < 1e-9
-    assert abs(npp.calibrate(0.88, "EUR", "pts") - 0.82) < 1e-9
-    assert npp.calibrate(0.75, "NBA", "pts") == 0.75                 # por debajo de 0,80 no se toca
+def test_calibracion_platt_puntos_y_rebotes_nba():
+    # 24-dic: Platt p' = σ(a + b·logit p). Puntos NBA (0,024; 0,823), Euroliga (0,038; 0,866), rebotes NBA.
+    import math
+    def platt(p, a, b):
+        return 1 / (1 + math.exp(-(a + b * math.log(p / (1 - p)))))
+    assert abs(npp.calibrate(0.94, "NBA", "pts") - platt(0.94, 0.024, 0.823)) < 1e-12
+    assert 0.89 < npp.calibrate(0.94, "NBA", "pts") < 0.91           # tramo 0,9-1: 94 → 89 real
+    assert abs(npp.calibrate(0.85, "EUR", "pts") - platt(0.85, 0.038, 0.866)) < 1e-12
+    assert abs(npp.calibrate(0.85, "NBA", "reb") - platt(0.85, -0.036, 0.950)) < 1e-12
+    assert npp.calibrate(0.85, "EUR", "reb") == 0.85                 # b ≈ 1: sin tocar
+    assert npp.calibrate(0.85, "NBA", "ast") == 0.85
     assert npp.calibrate(0.89, "ACB", "pts") == 0.89                 # sin medida
-    assert npp.calibrate(0.89, "NBA", "reb") == 0.89                 # solo puntos
     assert npp.calibrate(0.89, None, "pts") == 0.89
-    ps = [npp.calibrate(p / 100, "NBA", "pts") for p in range(80, 101)]
-    assert ps == sorted(ps) and ps[-1] < 0.87                        # monótona
+    ps = [npp.calibrate(p / 100, "NBA", "pts") for p in range(1, 100)]
+    assert ps == sorted(ps)                                           # monótona
+    assert 0.0 < npp.calibrate(0.0, "NBA", "pts") < npp.calibrate(1.0, "NBA", "pts") < 1.0
