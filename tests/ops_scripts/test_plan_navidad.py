@@ -61,7 +61,7 @@ def test_margen_dia_utc_y_pacifico(monkeypatch):
 
 def test_sin_datos_margen_cero():
     m, lines = pn.margin({}, datetime(2026, 12, 25, 9, tzinfo=UTC))
-    assert m == 0 and "sin datos" in lines[0]
+    assert m == 0 and "sin días completos" in lines[0]
 
 
 def test_eligibles_por_fecha_y_cadena_de_precios():

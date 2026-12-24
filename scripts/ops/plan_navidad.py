@@ -112,7 +112,7 @@ def quota_windows(now: datetime) -> dict[str, datetime]:
 def margin(buckets: dict[datetime, float], now: datetime, excluir: list | None = None) -> tuple[float, list[str]]:
     profile = hourly_profile(buckets, now.date(), excluir=excluir)
     if not profile:
-        return 0.0, ["sin datos de Cloud Monitoring: margen 0"]
+        return 0.0, ["sin días completos para el perfil (o Cloud Monitoring sin datos): margen 0"]
     lines, worst = [], None
     for name, start in quota_windows(now).items():
         used, rest = window_projection(buckets, profile, start, now)
