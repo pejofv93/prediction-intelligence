@@ -207,3 +207,15 @@ def test_eur_positions_y_temporadas():
     assert npp.prev_season("E2025") == "E2024" and npp.prev_season("N2025") == "N2024"
     assert npp.seasons_of("EUR")["all"] == ("E2023", "E2024", "E2025", "E2026")
     assert npp.metrics_doc("EUR") == "np-v1-EUR_backtest"
+
+
+def test_calibracion_puntos_solo_ficha_nba_y_euroliga():
+    # 24-dic: tramo 0,8-1,0 de puntos, previsto → real (NBA 0,89 → 0,83; Euroliga 0,88 → 0,82).
+    assert abs(npp.calibrate(0.89, "NBA", "pts") - 0.83) < 1e-9
+    assert abs(npp.calibrate(0.88, "EUR", "pts") - 0.82) < 1e-9
+    assert npp.calibrate(0.75, "NBA", "pts") == 0.75                 # por debajo de 0,80 no se toca
+    assert npp.calibrate(0.89, "ACB", "pts") == 0.89                 # sin medida
+    assert npp.calibrate(0.89, "NBA", "reb") == 0.89                 # solo puntos
+    assert npp.calibrate(0.89, None, "pts") == 0.89
+    ps = [npp.calibrate(p / 100, "NBA", "pts") for p in range(80, 101)]
+    assert ps == sorted(ps) and ps[-1] < 0.87                        # monótona

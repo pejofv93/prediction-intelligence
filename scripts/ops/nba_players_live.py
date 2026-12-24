@@ -98,7 +98,7 @@ def compute_sections(records: list[dict], fichas: list[tuple[str, dict]], phi: d
             continue
         sec, pill = npp.ficha_players(hist, disp, labels, f.get("season") or cur_season(f.get("league") or "NBA", _parse(f["kickoff_utc"])),
                                       h, a, f.get("home_team") or f["home_code"], f.get("away_team") or f["away_code"],
-                                      injuries)
+                                      injuries, league=f.get("league") or f.get("div") or "NBA")
         counts["con sección" if sec else "sin jugadores"] += 1
         counts["con píldora"] += 1 if pill else 0
         out[fid] = (sec, pill)

@@ -436,6 +436,21 @@ OUT_STATUSES = {"out", "suspension"}
 MAX_PLAYERS = 5
 PILL_MIN, PILL_MAX = 0.60, 0.90
 
+# Calibración de puntos SOLO en la ficha (24-dic, OK del usuario; el backtest no cambia). Backtest np-v1,
+# tramo 0,8-1,0 de puntos: NBA 0,89 previsto → 0,83 real; Euroliga 0,88 → 0,82. Por encima de
+# CALIB_FROM se comprime en línea recta para que la P media prevista del tramo pase a la real; por
+# debajo no se toca (sin medida). ACB sin medida: igual. Provisional hasta la recalibración completa.
+CALIB_FROM = 0.80
+PTS_CALIB = {"NBA": (0.89, 0.83), "EUR": (0.88, 0.82)}
+
+
+def calibrate(p: float, league: Optional[str], stat: str) -> float:
+    """P(más) de la ficha calibrada (solo puntos de NBA y Euroliga por encima de CALIB_FROM)."""
+    if stat != "pts" or league not in PTS_CALIB or p <= CALIB_FROM:
+        return p
+    pred, real = PTS_CALIB[league]
+    return CALIB_FROM + (p - CALIB_FROM) * (real - CALIB_FROM) / (pred - CALIB_FROM)
+
 
 def _athlete_id(ath: dict) -> str:
     import re
@@ -482,7 +497,7 @@ def team_ids(records: Iterable[dict]) -> dict:
 
 def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away_tid, home_name: str,
                   away_name: str, injuries: Optional[dict] = None,
-                  max_players: int = MAX_PLAYERS) -> tuple[Optional[dict], Optional[dict]]:
+                  max_players: int = MAX_PLAYERS, league: Optional[str] = None) -> tuple[Optional[dict], Optional[dict]]:
     """(sección, píldora) de una ficha de la NBA.
     Sección: {"home": [...], "away": [...]}, hasta max_players por equipo (los de más minutos
     esperados); cada jugador {name, last_date, exp_min, low_sample, doubt, stats: {mercado: {mu, line,
@@ -494,7 +509,8 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
     salían solo líneas triviales — más de 0,5 asistencias al 88 %.)
     17-dic (criterio nuevo del usuario: la ⭐ es solo una marca): entran todos los mercados, no solo
     los de ⭐. La píldora lleva "edge" (¿mercado con ⭐?) y, si la mejor no lo está pero hay alguna
-    con ⭐, la mejor con ⭐ en "edge_best" (Telegram la usa mientras siga con el criterio «solo ⭐»)."""
+    con ⭐, la mejor con ⭐ en "edge_best" (Telegram la usa mientras siga con el criterio «solo ⭐»).
+    league: "NBA", "EUR" o "ACB" para la calibración de puntos (calibrate); None = sin calibrar."""
     injuries = injuries or {}
     out: dict = {"home": [], "away": []}
     best = best_edge = None
@@ -509,7 +525,7 @@ def ficha_players(hist: History, disp, labels: dict, season: str, home_tid, away
                 continue
             stats = {}
             for mk, blk in player_markets(pred, disp).items():
-                probs = {ln: v[0] for ln, v in blk["lines"].items()}
+                probs = {ln: calibrate(v[0], league, MARKETS[mk]) for ln, v in blk["lines"].items()}
                 ml = main_line(probs)
                 if ml is None:
                     continue
