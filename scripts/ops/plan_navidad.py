@@ -13,8 +13,11 @@ Subórdenes:
 
 Margen: Google cuenta la cuota gratuita por día del Pacífico (empieza a las 08:00 UTC en invierno) y los
 informes de este proyecto por día UTC: se comprueban LOS DOS días que contienen «ahora». Para cada uno,
-previsto = lo leído ya en ese día + lo que suele leerse en las horas que le quedan (mediana de los últimos 7
-días, hora a hora: un pico de un día suelto no la mueve; la hora en curso cuenta entera). Margen = 50.000 −
+previsto = lo leído ya en ese día + lo que suele leerse en las horas que le quedan (mediana hora a hora de
+los días UTC completos desde PERFIL_DESDE, como mucho 7: antes del 24-dic el informe diario y la resolución
+leían ~8.300 más; la hora en curso cuenta entera). Del perfil se quitan los tramos de lecturas puntuales:
+EXCLUIR_FIJO (medición de ⭐ y parte 1 de Polymarket del 24-dic) y cada tarea de este plan (estado
+«excluir»), para no contarlas como consumo normal. Margen = 50.000 −
 reserva (2.500) − previsto. Una tarea entra solo si su estimación cabe en el margen que quede; si no, se
 queda pendiente para otra pasada u otro día. No borra nada.
 Log: solo números, fechas y nombres de tarea.
@@ -39,6 +42,9 @@ ULTIMO_DIA = date(2026, 12, 31)        # tope duro: ese día se desactiva aunque
 MAX_INTENTOS = 2
 MAX_TOPE = 15_000
 METRIC = "firestore.googleapis.com/document/read_count"
+PERFIL_DESDE = date(2026, 12, 24)
+EXCLUIR_FIJO = [["2026-12-24T15:40:00+00:00", "2026-12-24T15:55:00+00:00"]]
+PAD = timedelta(minutes=5)
 BASKET_SOURCES = {"EUR": ("eur_games", None), "NBA": ("nba_games", None),
                   "ACB": ("hlb_games", ("league", "==", "ACB"))}
 
@@ -62,12 +68,20 @@ def initial_state() -> dict:
 
 # ── Margen del día ─────────────────────────────────────────────────────────────────────────────────
 
-def hourly_profile(buckets: dict[datetime, float], today_utc: date, days: int = 7) -> dict[int, float]:
-    """{hora UTC: mediana de las lecturas de esa hora en los `days` días UTC completos anteriores}."""
+def _excluded(t: datetime, excluir: list) -> bool:
+    return any(datetime.fromisoformat(a) - PAD <= t <= datetime.fromisoformat(b) + PAD for a, b in excluir)
+
+
+def hourly_profile(buckets: dict[datetime, float], today_utc: date, days: int = 7,
+                   desde: date = PERFIL_DESDE, excluir: list | None = None) -> dict[int, float]:
+    """{hora UTC: mediana de las lecturas de esa hora en los días UTC completos anteriores (como mucho
+    `days`, ninguno antes de `desde`)}, sin los tramos de `excluir` ([inicio, fin] ISO)."""
+    excluir = EXCLUIR_FIJO + list(excluir or [])
+    first = max(desde, today_utc - timedelta(days=days))
     per_day: dict[date, dict[int, float]] = {}
     for t, v in buckets.items():
         d = t.date()
-        if today_utc - timedelta(days=days) <= d < today_utc:
+        if first <= d < today_utc and not _excluded(t, excluir):
             per_day.setdefault(d, {}).setdefault(t.hour, 0.0)
             per_day[d][t.hour] += v
     if not per_day:
@@ -95,8 +109,8 @@ def quota_windows(now: datetime) -> dict[str, datetime]:
     return {"día UTC": utc0, "día del Pacífico": pac0}
 
 
-def margin(buckets: dict[datetime, float], now: datetime) -> tuple[float, list[str]]:
-    profile = hourly_profile(buckets, now.date())
+def margin(buckets: dict[datetime, float], now: datetime, excluir: list | None = None) -> tuple[float, list[str]]:
+    profile = hourly_profile(buckets, now.date(), excluir=excluir)
     if not profile:
         return 0.0, ["sin datos de Cloud Monitoring: margen 0"]
     lines, worst = [], None
@@ -172,9 +186,12 @@ def select(items: list[dict], estimates: dict[str, int], available: float) -> tu
     return chosen, notes
 
 
-def register(state: dict, item_id: str, ok: bool, manifest: dict | None, today: date) -> str:
+def register(state: dict, item_id: str, ok: bool, manifest: dict | None, today: date,
+             tramo: list | None = None) -> str:
     it = next(i for i in state["items"] if i["id"] == item_id)
     it["intentos"] += 1
+    if tramo:                                  # [inicio, fin] de la tarea: fuera del perfil de consumo normal
+        state.setdefault("excluir", []).append(tramo)
     note = ""
     if ok:
         it["estado"] = "hecho"
@@ -268,7 +285,7 @@ def cmd_plan(args) -> int:
         except (urllib.error.URLError, KeyError, ValueError) as e:
             print(f"Cloud Monitoring no responde ({type(e).__name__}): hoy no se lanza nada")
             buckets = {}
-        avail, lines = margin(buckets, now)
+        avail, lines = margin(buckets, now, state.get("excluir"))
         for ln in lines:
             print("  " + ln)
         if solo_medir:
@@ -297,7 +314,9 @@ def cmd_registrar(args) -> int:
     if args.manifiesto and os.path.exists(args.manifiesto):
         with open(args.manifiesto, encoding="utf-8") as fh:
             manifest = json.load(fh)
-    note = register(state, args.id, args.resultado == "ok", manifest, datetime.now(timezone.utc).date())
+    now = datetime.now(timezone.utc)
+    tramo = [args.inicio, now.isoformat()] if args.inicio else None
+    note = register(state, args.id, args.resultado == "ok", manifest, now.date(), tramo)
     print(f"{args.id}: {args.resultado}{' · ' + note if note else ''}")
     _save(args.estado, state)
     return 0
@@ -327,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--id")
     ap.add_argument("--resultado", choices=["ok", "fallo"])
     ap.add_argument("--manifiesto")
+    ap.add_argument("--inicio", help="ISO UTC del arranque de la tarea (para excluirla del perfil)")
     ap.add_argument("--salida")
     args = ap.parse_args(argv)
     return {"plan": cmd_plan, "registrar": cmd_registrar, "fin": cmd_fin}[args.orden](args)

@@ -24,11 +24,26 @@ def _buckets(days: int, per_hour: float, today: date, spike: dict | None = None)
 def test_mediana_horaria_ignora_un_pico_suelto():
     today = date(2026, 12, 25)
     spike = {datetime(2026, 12, 24, 15, 0, tzinfo=UTC): 7000}   # la parte 1 del 24-dic
-    prof = pn.hourly_profile(_buckets(7, 1500, today, spike), today)
+    prof = pn.hourly_profile(_buckets(7, 1500, today, spike), today, desde=date(2026, 12, 18))
     assert prof[15] == 1500 and abs(sum(prof.values()) - 36000) < 1e-6
 
 
-def test_margen_dia_utc_y_pacifico():
+def test_perfil_solo_desde_el_ahorro_y_sin_tramos_puntuales():
+    today = date(2026, 12, 26)
+    b = _buckets(7, 1500, today)
+    for k in range(12):                                          # antes del ahorro: 9.000 más a las 07h
+        b[datetime(2026, 12, 22, 7, 5 * k, tzinfo=UTC)] += 750
+    tarea = ["2026-12-25T09:10:00+00:00", "2026-12-25T09:30:00+00:00"]
+    for k in range(2, 6):                                        # la tarea del plan, 09:10-09:30 del 25
+        b[datetime(2026, 12, 25, 9, 5 * k, tzinfo=UTC)] += 2000
+    prof = pn.hourly_profile(b, today, excluir=[tarea])
+    assert prof[7] == 1500                                       # el 22 no entra (PERFIL_DESDE = 24)
+    assert prof[9] < 1500                                        # sin las 8.000 de la tarea
+    assert prof[15] < 1500 and prof[12] == 1500                  # EXCLUIR_FIJO del 24 (15:40-15:55)
+
+
+def test_margen_dia_utc_y_pacifico(monkeypatch):
+    monkeypatch.setattr(pn, "EXCLUIR_FIJO", [])
     today = date(2026, 12, 25)
     b = _buckets(7, 1500, today)
     now = datetime(2026, 12, 25, 9, 10, tzinfo=UTC)
@@ -95,7 +110,8 @@ def test_ultimo_tramo_sin_terminar_anade_otro_para_manana():
 
 def test_fallos_y_desactivacion():
     st = pn.initial_state()
-    pn.register(st, "basket-ACB", False, None, date(2026, 12, 25))
+    pn.register(st, "basket-ACB", False, None, date(2026, 12, 25), ["2026-12-25T09:10:00+00:00", "2026-12-25T09:12:00+00:00"])
+    assert st["excluir"] == [["2026-12-25T09:10:00+00:00", "2026-12-25T09:12:00+00:00"]]
     assert next(i for i in st["items"] if i["id"] == "basket-ACB")["estado"] == "pendiente"
     pn.register(st, "basket-ACB", False, None, date(2026, 12, 26))
     assert next(i for i in st["items"] if i["id"] == "basket-ACB")["estado"] == "fallo"

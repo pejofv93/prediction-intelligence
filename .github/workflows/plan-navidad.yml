@@ -110,7 +110,7 @@ jobs:
           while read -r id tipo liga tope desde corte; do
             echo "::group::$id"
             out="salida/$id"; mkdir -p "$out"
-            res=fallo; man=""
+            res=fallo; man=""; ini=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
             if [ "$tipo" = "basket" ]; then
               if LIGA="$liga" CONFIRMAR="" FASES=regular RECALIB=si \
                    python scripts/ops/basket_backtest.py < /dev/null 2>&1 | tee "$out/backtest_$liga.log"; then
@@ -132,7 +132,7 @@ jobs:
               rm -rf "$RUNNER_TEMP/poly_archive"
             fi
             python scripts/ops/plan_navidad.py registrar --estado "$ESTADO" --id "$id" \
-              --resultado "$res" ${man:+--manifiesto "$man"}
+              --resultado "$res" --inicio "$ini" ${man:+--manifiesto "$man"}
             echo "::endgroup::"
           done < "$RUNNER_TEMP/tareas.txt"
 
