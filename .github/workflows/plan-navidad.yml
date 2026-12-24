@@ -1,0 +1,170 @@
+# Plan automático 25→28-dic-2026 (OK del usuario el 24-dic; scripts/ops/plan_navidad.py). Sin nada nuevo en
+# Google Cloud: corre en el runner de GitHub, lee Cloud Monitoring (0 lecturas) y Firestore (solo lectura).
+#  - Cada pasada mide el margen del día (día UTC y día del Pacífico) y lanza solo lo que quepa bajo 50.000
+#    lecturas contando lo que queda del día; lo que no cabe queda para otra pasada u otro día.
+#  - Reparto: 25 Polymarket 8.000 + equipos de baloncesto Euroliga y ACB · 26 Polymarket 5.000 + equipos NBA ·
+#    27 resto de precios · 28 mercados (poly_markets).
+#  - Polymarket: copia cifrada (RSA OAEP con scripts/ops/plan_navidad_pub.pem + AES-256) con su manifiesto y
+#    comprobación (sha256 de los cifrados) en el artefacto de la pasada, retenido 14 días. NO BORRA NADA.
+#  - Baloncesto: basket_backtest.py con RECALIB=si, sin escribir; el log va también al artefacto.
+#  - Estado entre pasadas: artefacto plan-navidad-estado. Cuando no queda nada pendiente (o el 31-dic), la
+#    tarea se desactiva sola (gh workflow disable).
+# Varias franjas al día porque el cron de GitHub llega tarde o se salta pasadas; cada una hace solo lo pendiente.
+# Log: solo números, fechas y nombres de tarea.
+name: plan-navidad
+
+on:
+  schedule:
+    - cron: "10 9,12,15,18 25-31 12 *"
+  workflow_dispatch:
+    inputs:
+      solo_medir:
+        description: "si = solo medir el margen del día (no lanza nada, 0 lecturas)"
+        default: "no"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: plan-navidad
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx scipy
+
+      - name: Estado de la pasada anterior
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/estado" salida
+          id=$(gh api "repos/$GH_REPO/actions/artifacts?name=plan-navidad-estado&per_page=20" \
+                 --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/estado.zip"
+            unzip -o -q "$RUNNER_TEMP/estado.zip" -d "$RUNNER_TEMP/estado"
+            echo "estado de la pasada anterior (artefacto $id)"
+          else
+            echo "sin estado previo: se empieza el plan"
+          fi
+          echo "ESTADO=$RUNNER_TEMP/estado/estado.json" >> "$GITHUB_ENV"
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Medir margen y decidir
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PROJECT: prediction-intelligence
+          SOLO_MEDIR: ${{ inputs.solo_medir }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          TOKEN=$(gcloud auth print-access-token) python scripts/ops/plan_navidad.py plan \
+            --estado "$ESTADO" --decision "$RUNNER_TEMP/decision.json"
+          python -c "import json,sys; d=json.load(open(sys.argv[1])); print('se lanza:', [r['id'] for r in d['lanzar']] or 'nada')" "$RUNNER_TEMP/decision.json"
+
+      - name: Ejecutar lo que cabe (solo lectura)
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -u
+          python - "$RUNNER_TEMP/decision.json" > "$RUNNER_TEMP/tareas.txt" <<'EOF'
+          import json, sys
+          for r in json.load(open(sys.argv[1]))["lanzar"]:
+              print(r["id"], r["tipo"], r.get("liga", "-"), r.get("tope", "-"), r.get("desde", "-"), r.get("corte", "-"))
+          EOF
+          cifrar() {   # $1 = carpeta de salida; cada paso encadenado: si uno falla, la parte cuenta como fallo
+            local out="$1" man
+            man=$(ls "$RUNNER_TEMP"/poly_archive/manifest_*.json) && cp "$man" "$out/" \
+            && tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/copias.tar" poly_archive \
+            && openssl rand -hex 32 > "$RUNNER_TEMP/k" \
+            && openssl enc -aes-256-cbc -pbkdf2 -salt -in "$RUNNER_TEMP/copias.tar" \
+                 -out "$out/copias.tar.enc" -pass file:"$RUNNER_TEMP/k" \
+            && openssl pkeyutl -encrypt -pubin -inkey scripts/ops/plan_navidad_pub.pem \
+                 -pkeyopt rsa_padding_mode:oaep -in "$RUNNER_TEMP/k" -out "$out/k.enc" \
+            && (cd "$out" && sha256sum copias.tar.enc k.enc "$(basename "$man")" > comprobacion.sha256)
+            local rc=$?
+            shred -u "$RUNNER_TEMP/copias.tar" "$RUNNER_TEMP/k" 2>/dev/null || true
+            [ $rc = 0 ] && ls -l "$out" | awk 'NR>1{print $5, $9}'
+            return $rc
+          }
+          while read -r id tipo liga tope desde corte; do
+            echo "::group::$id"
+            out="salida/$id"; mkdir -p "$out"
+            res=fallo; man=""
+            if [ "$tipo" = "basket" ]; then
+              if LIGA="$liga" CONFIRMAR="" FASES=regular RECALIB=si \
+                   python scripts/ops/basket_backtest.py < /dev/null 2>&1 | tee "$out/backtest_$liga.log"; then
+                res=ok
+              fi
+            else
+              parte=precios; [ "$tipo" = "poly_mercados" ] && parte=mercados
+              [ "$desde" = "-" ] && desde=""
+              rm -rf "$RUNNER_TEMP/poly_archive"
+              if OUT_DIR="$RUNNER_TEMP/poly_archive" IDS_DIR="$RUNNER_TEMP/poly_ids" PARTE="$parte" \
+                   CORTE_FECHA="$corte" DESDE="$desde" TOPE="$tope" \
+                   python scripts/ops/poly_archive_export.py < /dev/null 2>&1 | tee "$out/export.log"; then
+                man=$(ls "$RUNNER_TEMP"/poly_archive/manifest_*.json 2>/dev/null || true)
+                if [ -n "$man" ] && cifrar "$out"; then
+                  res=ok
+                  cp "$man" "$RUNNER_TEMP/manifiesto_$id.json"; man="$RUNNER_TEMP/manifiesto_$id.json"
+                fi
+              fi
+              rm -rf "$RUNNER_TEMP/poly_archive"
+            fi
+            python scripts/ops/plan_navidad.py registrar --estado "$ESTADO" --id "$id" \
+              --resultado "$res" ${man:+--manifiesto "$man"}
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/tareas.txt"
+
+      - name: Resumen
+        if: always()
+        id: fin
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          [ -f "$ESTADO" ] || exit 0
+          python scripts/ops/plan_navidad.py fin --estado "$ESTADO" --salida "$GITHUB_OUTPUT"
+          cp "$ESTADO" salida/estado.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plan-navidad-estado
+          path: ${{ env.ESTADO }}
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plan-navidad-salida-${{ github.run_id }}-${{ github.run_attempt }}
+          path: salida/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Desactivar la tarea programada (plan terminado)
+        if: steps.fin.outputs.desactivar == 'si'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow disable plan-navidad.yml && echo "plan-navidad desactivado"
