@@ -20,6 +20,9 @@ on:
         type: choice
         options: ["regular", "todas"]
         default: "regular"
+      recalib:
+        description: "si = añadir el informe de recalibración walk-forward (solo informe; mismas lecturas)"
+        default: "no"
 
 permissions:
   contents: read
@@ -51,4 +54,5 @@ jobs:
           LIGA: ${{ inputs.liga }}
           CONFIRMAR: ${{ inputs.confirmar }}
           FASES: ${{ inputs.fases }}
+          RECALIB: ${{ inputs.recalib }}
         run: python scripts/ops/basket_backtest.py

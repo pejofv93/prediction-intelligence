@@ -23,7 +23,8 @@ en todo el periodo evaluado (EVAL_SEASONS; N2023 de calentamiento) y, además, e
 diferencia media ≤ 0 frente a las dos.
 
 Log: solo agregados (recuentos, peticiones, Brier, IC95, n por mercado y temporada).
-Entorno: LEAGUE (NBA), CACHE_DIR, SEASONS (por defecto las de la liga), TIME_BUDGET_MIN, CONFIRMAR.
+Entorno: LEAGUE (NBA), CACHE_DIR, SEASONS (por defecto las de la liga), TIME_BUDGET_MIN, CONFIRMAR,
+RECALIB (si = informe de recalibración walk-forward, recalib_wf.py; solo lectura).
 """
 import gzip
 import json
@@ -292,6 +293,12 @@ def compute(games: list[dict], league: str = "NBA") -> dict:
     report += _table(f"[temporadas recientes juntas {list(cfg['recent'])}, frente a la posición]", met_rpos)
     report.append("Calibración del modelo (p media / frecuencia real por tramo)")
     report += _calib(rows_p)
+    if os.environ.get("RECALIB") == "si":
+        # 24-dic: medición de la recalibración walk-forward (solo informe; no cambia etiquetas ni fichas).
+        import recalib_wf as rw
+        key = lambda r: r[2]  # noqa: E731  (mercado)
+        report += rw.report(f"Recalibración walk-forward {league} · jugadores (todas las líneas; «liga» = media del jugador)",
+                            rw.walk_forward(rows_p, key), rw.final_params(rows_p, key))
     report.append("Etiquetas (IC95 entero bajo 0 frente a las dos referencias en todo el periodo; en las "
                   f"recientes juntas {list(cfg['recent'])} diferencia media ≤ 0 frente a las dos): {labels}")
     return {"league": league, "labels": labels, "met_player": met_p, "met_pos": met_pos, "recent": (met_rp, met_rpos),

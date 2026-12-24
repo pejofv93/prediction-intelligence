@@ -18,6 +18,9 @@ on:
       minutos:
         description: "Tope de minutos de descarga en esta pasada (lo que falte, en la siguiente)"
         default: "300"
+      recalib:
+        description: "si = añadir el informe de recalibración walk-forward (solo lectura, 0 lecturas de Firestore)"
+        default: "no"
 
 permissions:
   contents: read
@@ -63,6 +66,7 @@ jobs:
           TIME_BUDGET_MIN: ${{ inputs.minutos }}
           CACHE_DIR: ${{ inputs.liga == 'EUR' && 'eur' || inputs.liga == 'ACB' && 'acb' || 'nba' }}_players_cache
           LEAGUE: ${{ inputs.liga }}
+          RECALIB: ${{ inputs.recalib }}
         run: |
           [[ "$TIME_BUDGET_MIN" =~ ^[0-9]{1,3}$ ]] && [ "$TIME_BUDGET_MIN" -le 320 ] || { echo "minutos inválido (máx. 320)"; exit 1; }
           python scripts/ops/nba_player_backtest.py

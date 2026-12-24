@@ -191,6 +191,12 @@ def compute(games: list[dict], league: str) -> dict:
             lines_out += fmt_metrics(f"temporadas recientes juntas {recent}, frente al equipo", met_recent[1])
         else:
             lines_out.append(f"\nTemporadas recientes {list(bp.RECENT_SEASONS[league])}: ninguna evaluada (no cumple)")
+    if os.environ.get("RECALIB") == "si" and rows["vs_liga"]:
+        # 24-dic: medición de la recalibración walk-forward (solo informe; no cambia etiquetas ni fichas).
+        import recalib_wf as rw
+        key = lambda r: r[2]  # noqa: E731  (mercado: estadística y equipo/total)
+        lines_out += rw.report(f"Recalibración walk-forward {league} · equipos (líneas fijas; «liga» = media de la liga)",
+                               rw.walk_forward(rows["vs_liga"], key), rw.final_params(rows["vs_liga"], key))
     labels = bp.labels_from_backtest(met["vs_liga"], met["vs_equipo"], clean=met_clean, recent=met_recent)
     regla = "en todo el periodo" + (f" y en las temporadas limpias juntas {clean}" if met_clean else "")
     if met_recent is not None:
