@@ -165,3 +165,17 @@ def test_linea_cercana_al_50_y_principal():
     lines = {"a": {"line": 12.5, "p_model": 0.79}, "b": {"line": 14.5, "p_model": 0.64},
              "c": {"line": 16.5, "p_model": 0.49}}
     assert mp.main_line(lines) == 16.5
+
+
+def test_correccion_tramo_mitades_solo_equipo_y_ligas_medidas():
+    # 25-dic: goles de equipo 1ª parte d=0,036 y 2ª parte d=0,027 en 0,60-0,70, rampa a 0 en 0,55-0,60/0,70-0,75.
+    adj = mp.half_band_adjust
+    assert abs(adj(0.65, "ht_goals_team", "SP1") - (0.65 - 0.036)) < 1e-12
+    assert abs(adj(0.62, "h2_goals_team", "E0") - (0.62 - 0.027)) < 1e-12
+    assert abs(adj(0.575, "ht_goals_team", "SP1") - (0.575 - 0.018)) < 1e-12   # media rampa
+    assert adj(0.80, "ht_goals_team", "SP1") == 0.80 and adj(0.50, "ht_goals_team", "SP1") == 0.50
+    assert adj(0.65, "ht_goals_total", "SP1") == 0.65                          # totales sin tocar
+    assert adj(0.65, "goals_team", "SP1") == 0.65
+    assert adj(0.65, "ht_goals_team", "DK1") == 0.65                            # liga no medida
+    ps = [adj(x / 1000, "ht_goals_team", "SP1") for x in range(500, 800)]
+    assert ps == sorted(ps)                                                     # sin cambios de orden

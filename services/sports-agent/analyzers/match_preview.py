@@ -219,6 +219,30 @@ def line_near_half(mean: float, r: Optional[float], max_k: int = 80) -> float:
     return best
 
 
+# Corrección del tramo 0,6-0,7 SOLO en la ficha (25-dic, OK del usuario; el backtest no cambia). Backtest
+# mp-v1 de mitades (8 ligas, 2025-26 y 2026-27), validado walk-forward: en goles de EQUIPO de la 1ª y la
+# 2ª parte el tramo 0,6-0,7 acertaba 60-61 % con 64 % previsto. p' = p − d·w(p): w = 1 en [0,60, 0,70] y
+# baja en línea recta a 0 en 0,55-0,60 y 0,70-0,75 (sin saltos ni cambios de orden). Totales sin tocar.
+# Solo las ligas medidas (MAIN_DIVS): femenino, copas y ligas extra quedan igual.
+HALF_BAND_D = {"ht_goals_team": 0.036, "h2_goals_team": 0.027}
+HALF_BAND_LO, HALF_BAND_HI, HALF_BAND_RAMP = 0.60, 0.70, 0.05
+
+
+def half_band_adjust(p: float, market: str, div: str) -> float:
+    d = HALF_BAND_D.get(market)
+    if d is None or div not in MAIN_DIVS:
+        return p
+    if HALF_BAND_LO <= p <= HALF_BAND_HI:
+        w = 1.0
+    elif HALF_BAND_LO - HALF_BAND_RAMP < p < HALF_BAND_LO:
+        w = (p - (HALF_BAND_LO - HALF_BAND_RAMP)) / HALF_BAND_RAMP
+    elif HALF_BAND_HI < p < HALF_BAND_HI + HALF_BAND_RAMP:
+        w = ((HALF_BAND_HI + HALF_BAND_RAMP) - p) / HALF_BAND_RAMP
+    else:
+        return p
+    return p - d * w
+
+
 def main_line(lines: dict) -> Optional[float]:
     """Línea de la ficha con P(más) del modelo más cercana al 50 % (empate: la más baja)."""
     vals = [(abs(v["p_model"] - 0.5), v["line"]) for v in lines.values()]
@@ -283,7 +307,7 @@ def predict_match(hist: History, div: str, season: str, match_date: str, home: s
             out = {}
             # Las fijas + la más cercana al 50 % (solo en la ficha; el backtest usa las fijas).
             for ln in sorted(set(lines) | {line_near_half(mean, r)}):
-                pm = p_over(ln, mean, r)
+                pm = half_band_adjust(p_over(ln, mean, r), mk, div)
                 pl, nl = hist.league_line_rate(div, season, match_date, s, side, ln)
                 out[line_key(ln)] = {
                     "line": ln, "p_model": round(pm, 4),
