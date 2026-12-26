@@ -1,5 +1,8 @@
 """Plan automático del 25 al 28-dic-2026 (OK del usuario el 24-dic): exportación por partes de Polymarket
 y medición de la recalibración de los equipos de baloncesto, sin pasar ningún día de 50.000 lecturas.
+26-dic (OK del usuario): «estrellas-v2» el 27-dic, scripts/ops/stars_calibration.py (solo lectura, ~2.400
+lecturas; intervalos por partido, tramos de P, lados ausentes de jugadores y Platt validado fuera de muestra).
+Un estado guardado sin una tarea de initial_state la recibe al cargarlo (_load), pendiente.
 
 Lo lanza .github/workflows/plan-navidad.yml (cron de GitHub varias veces al día; cada pasada hace solo lo
 pendiente). Estado entre pasadas: artefacto «plan-navidad-estado» de la pasada anterior (nada en Firestore).
@@ -41,6 +44,12 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 ULTIMO_DIA = date(2026, 12, 31)        # tope duro: ese día se desactiva aunque quede algo
 MAX_INTENTOS = 2
 MAX_TOPE = 15_000
+# estrellas-v2: las 10 colecciones de fichas y graduaciones enteras (count) + partidos de jugadores de
+# fútbol de los días con fichas (el 24-dic fueron 1.894 en total) con holgura.
+STARS_COLLS = ("match_previews", "match_preview_grades", "match_previews_cups", "match_preview_grades_cups",
+               "match_previews_uefa", "match_preview_grades_uefa", "match_previews_women",
+               "match_preview_grades_women", "match_previews_basket", "match_preview_grades_basket")
+STARS_EXTRA = 1_500
 METRIC = "firestore.googleapis.com/document/read_count"
 PERFIL_DESDE = date(2026, 12, 24)
 EXCLUIR_FIJO = [["2026-12-24T15:40:00+00:00", "2026-12-24T15:55:00+00:00"]]
@@ -58,6 +67,7 @@ def initial_state() -> dict:
         ("basket-NBA", "basket", "2026-12-26", {"liga": "NBA"}),
         ("poly-precios-4", "poly_precios", "2026-12-27", {"tope": 9000}),
         ("poly-mercados", "poly_mercados", "2026-12-28", {"tope": 12000}),
+        ("estrellas-v2", "estrellas", "2026-12-27", {}),
     ]
     return {"version": 1, "corte": "2026-11-24", "poly_desde": "2026-10-29T15:25:34.414698+00:00",
             "poly_terminado": False,
@@ -231,10 +241,22 @@ def should_disable(state: dict, today: date) -> bool:
 
 # ── Órdenes ────────────────────────────────────────────────────────────────────────────────────────
 
+def add_missing_items(state: dict) -> list[str]:
+    """Tareas de initial_state que el estado guardado no tiene (añadidas después de empezar el plan)."""
+    have = {i["id"] for i in state["items"]}
+    new = [i for i in initial_state()["items"] if i["id"] not in have]
+    state["items"] += new
+    return [i["id"] for i in new]
+
+
 def _load(path: str) -> dict:
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as fh:
-            return json.load(fh)
+            state = json.load(fh)
+        added = add_missing_items(state)
+        if added:
+            print(f"tareas nuevas añadidas al estado: {added}")
+        return state
     return initial_state()
 
 
@@ -266,6 +288,8 @@ def _estimates(items: list[dict], state: dict) -> dict[str, int]:
             if where:
                 q = q.where(filter=FieldFilter(*where))
             out[it["id"]] = int(cnt(q) * 1.02) + 50
+        elif it["tipo"] == "estrellas":
+            out[it["id"]] = sum(cnt(db.collection(f"{prefix}{c}")) for c in STARS_COLLS) + STARS_EXTRA
     return out
 
 
@@ -300,7 +324,7 @@ def cmd_plan(args) -> int:
                 row.update(tope=it["tope"], desde=state["poly_desde"], corte=state["corte"])
             elif it["tipo"] == "poly_mercados":
                 row.update(tope=it["tope"], corte=state["corte"])
-            else:
+            elif it["tipo"] == "basket":
                 row.update(liga=it["liga"])
             decision["lanzar"].append(row)
     _save(args.estado, state)

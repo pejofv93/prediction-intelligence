@@ -70,7 +70,7 @@ def test_eligibles_por_fecha_y_cadena_de_precios():
     assert ids == ["poly-precios-2", "basket-EUR", "basket-ACB"]
     # el 27 con todo pendiente: solo el primer tramo de precios (cadena), los demás por fecha
     ids = [i["id"] for i in pn.eligible(st, date(2026, 12, 27))]
-    assert ids == ["poly-precios-2", "basket-EUR", "basket-ACB", "basket-NBA"]
+    assert ids == ["poly-precios-2", "basket-EUR", "basket-ACB", "basket-NBA", "estrellas-v2"]
     assert [i["id"] for i in pn.eligible(st, date(2026, 12, 24))] == []
 
 
@@ -121,3 +121,13 @@ def test_fallos_y_desactivacion():
             i["estado"] = "hecho"
     assert pn.should_disable(st, date(2026, 12, 28))
     assert pn.should_disable(pn.initial_state(), date(2026, 12, 31))   # tope duro
+
+
+def test_estado_guardado_recibe_tareas_nuevas():
+    st = pn.initial_state()
+    st["items"] = [i for i in st["items"] if i["id"] != "estrellas-v2"]
+    st["items"][0]["estado"] = "hecho"
+    assert pn.add_missing_items(st) == ["estrellas-v2"]
+    assert st["items"][0]["estado"] == "hecho"
+    assert next(i for i in st["items"] if i["id"] == "estrellas-v2")["estado"] == "pendiente"
+    assert pn.add_missing_items(st) == []

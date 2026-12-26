@@ -61,6 +61,28 @@ jobs:
           fi
           echo "ESTADO=$RUNNER_TEMP/estado/estado.json" >> "$GITHUB_ENV"
 
+      # estrellas-v2 (26-dic): jugadores de baloncesto desde la caché de Actions (0 lecturas), como stars-calibration
+      - name: Caché de jugadores NBA
+        uses: actions/cache/restore@v4
+        with:
+          path: nba_players_cache
+          key: nba-players-v1-${{ github.run_id }}
+          restore-keys: nba-players-v1-
+
+      - name: Caché de jugadores Euroliga
+        uses: actions/cache/restore@v4
+        with:
+          path: eur_players_cache
+          key: eur-players-v1-${{ github.run_id }}
+          restore-keys: eur-players-v1-
+
+      - name: Caché de jugadores ACB
+        uses: actions/cache/restore@v4
+        with:
+          path: acb_players_cache
+          key: acb-players-v1-${{ github.run_id }}
+          restore-keys: acb-players-v1-
+
       - name: Auth GCP
         uses: google-github-actions/auth@v2
         with:
@@ -111,7 +133,12 @@ jobs:
             echo "::group::$id"
             out="salida/$id"; mkdir -p "$out"
             res=fallo; man=""; ini=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
-            if [ "$tipo" = "basket" ]; then
+            if [ "$tipo" = "estrellas" ]; then
+              if BASKET_CACHES="NBA=nba_players_cache,EUR=eur_players_cache,ACB=acb_players_cache" \
+                   python scripts/ops/stars_calibration.py < /dev/null 2>&1 | tee "$out/stars_calibration.txt"; then
+                res=ok
+              fi
+            elif [ "$tipo" = "basket" ]; then
               if LIGA="$liga" CONFIRMAR="" FASES=regular RECALIB=si \
                    python scripts/ops/basket_backtest.py < /dev/null 2>&1 | tee "$out/backtest_$liga.log"; then
                 res=ok
