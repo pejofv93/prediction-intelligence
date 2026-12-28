@@ -55,3 +55,23 @@ def _gamma_market_open(monkeypatch):
 
     import scanner
     monkeypatch.setattr(scanner, "fetch_market_state", _open)
+
+
+class _SinCopiaInforme:
+    """shared/report_docs_cache sin Firestore (28-dic): la copia no está disponible, así que load() hace
+    la lectura completa del llamador (el iter_all que sustituye cada test) y guardar no hace nada."""
+
+    def get_meta(self, name):
+        raise RuntimeError("sin copia en tests")
+
+    def put(self, *a, **k):
+        return None
+
+    def full(self, coll, where):
+        return {}
+
+
+@pytest.fixture(autouse=True)
+def _sin_copia_informe(monkeypatch):
+    import shared.report_docs_cache as rdc
+    monkeypatch.setattr(rdc, "FirestoreIO", _SinCopiaInforme)

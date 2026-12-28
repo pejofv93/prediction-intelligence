@@ -46,12 +46,16 @@ def _now_utc() -> datetime:
 def sports_sent_docs() -> list[dict]:
     """alerts_sent type=sports_sent (dicts). Quien necesita la lista varias veces (el informe
     diario) la lee una vez y la pasa a _sports_alerted_graded y sent_tier_stats."""
-    return [doc.to_dict() or {} for doc in iter_all("alerts_sent", where=("type", "==", "sports_sent"))]
+    from shared.report_docs_cache import alerts_of_type, snaps_by_id   # copia incremental (28-dic)
+    return list(alerts_of_type("sports_sent", full=lambda: snaps_by_id(
+        iter_all("alerts_sent", where=("type", "==", "sports_sent")))).values())
 
 
 def poly_alert_docs() -> list[dict]:
     """alerts_sent type=polymarket (dicts), para leerlas una sola vez por informe."""
-    return [doc.to_dict() or {} for doc in iter_all("alerts_sent", where=("type", "==", "polymarket"))]
+    from shared.report_docs_cache import alerts_of_type, snaps_by_id   # copia incremental (28-dic)
+    return list(alerts_of_type("polymarket", full=lambda: snaps_by_id(
+        iter_all("alerts_sent", where=("type", "==", "polymarket")))).values())
 
 
 def _sports_alerted_graded(sent_docs: Optional[list] = None) -> list[dict]:

@@ -119,8 +119,9 @@ def collect_records() -> list[dict]:
     from shared.firestore_client import col, iter_all
 
     records, seen = [], set()
-    for d in iter_all("alerts_sent", where=("type", "==", "sports_sent")):
-        a = d.to_dict() or {}
+    from shared.report_docs_cache import alerts_of_type, snaps_by_id   # copia incremental (28-dic)
+    for a in alerts_of_type("sports_sent", full=lambda: snaps_by_id(
+            iter_all("alerts_sent", where=("type", "==", "sports_sent")))).values():
         sent_at = _as_dt(a.get("sent_at"))
         if sent_at is None or sent_at < SINCE:
             continue

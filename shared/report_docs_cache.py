@@ -21,7 +21,7 @@ import json
 import logging
 import zlib
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -143,9 +143,10 @@ def _matches(d: dict, where: Optional[tuple]) -> bool:
 
 
 def load(name: str, coll: str, where: Optional[tuple] = None, io=None,
-         now: Optional[datetime] = None) -> dict:
+         now: Optional[datetime] = None, full: Optional[Callable[[], dict]] = None) -> dict:
     """{id: doc} de la colección (con el filtro de igualdad `where`), por la copia incremental.
-    Nunca lanza por la copia: ante cualquier error, lectura completa como antes."""
+    Nunca lanza por la copia: ante cualquier error, lectura completa como antes.
+    full: lectura completa del llamador ({id: doc}); None = io.full(coll, where)."""
     io = io or FirestoreIO()
     now = now or datetime.now(timezone.utc)
     meta = None
@@ -183,7 +184,7 @@ def load(name: str, coll: str, where: Optional[tuple] = None, io=None,
         logger.info("report_cache %s: %d docs desde la copia, %d cambiados", name, len(inc), changed)
         return inc
 
-    full = io.full(coll, where)
+    full = full() if full is not None else io.full(coll, where)
     if inc is not None:
         diff = sum(1 for k in set(full) | set(inc) if k not in full or k not in inc or not _same(full[k], inc[k]))
         logger.info("report_cache %s: comprobación semanal: %d docs, %d distintos entre copia y colección",
@@ -201,3 +202,16 @@ def _write(io, name, coll, where, docs, now, full_at, old_n) -> None:
     meta = {"version": VERSION, "coll": coll, "where": list(where) if where else None, "cut": now,
             "full_at": full_at, "n_chunks": len(chunks), "n_docs": len(docs)}
     io.put(name, meta, chunks, old_n)
+
+
+def alerts_of_type(alert_type: str, full: Optional[Callable[[], dict]] = None) -> dict:
+    """{id: doc} de alerts_sent con type == alert_type por la copia incremental (28-dic: learning,
+    informes diario y semanal e historial por segmento; antes cada uno leía su parte entera). Nombre de
+    la copia = el tipo (poly_alerts para polymarket, el nombre que ya usaba el informe diario)."""
+    name = "poly_alerts" if alert_type == "polymarket" else alert_type
+    return load(name, "alerts_sent", ("type", "==", alert_type), full=full)
+
+
+def snaps_by_id(snaps) -> dict:
+    """{id: dict} de snapshots (para el parámetro full de load)."""
+    return {getattr(s, "id", f"_{i}"): (s.to_dict() or {}) for i, s in enumerate(snaps)}

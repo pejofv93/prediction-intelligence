@@ -562,8 +562,8 @@ async def send_weekly_report() -> JSONResponse:
         import weekly_football as wf
         _sent_docs: list[dict] = []
         try:
-            from shared.firestore_client import iter_all
-            _sent_docs = [d.to_dict() or {} for d in iter_all("alerts_sent", where=("type", "==", "sports_sent"))]
+            from shared.model_health import sports_sent_docs   # copia incremental (28-dic)
+            _sent_docs = sports_sent_docs()
             _sent_ok = True
         except Exception:
             logger.warning("send-weekly-report: no se pudo leer alerts_sent (sin enviadas ni mejor/peor señal)",
@@ -726,9 +726,10 @@ async def send_weekly_report() -> JSONResponse:
             from shared.clv_summary import split_by_type, summarize
             from shared.config import SPORTS_GRADED_TYPES
             from shared.firestore_client import iter_all
+            from shared.report_docs_cache import alerts_of_type, snaps_by_id   # copia incremental (28-dic)
             def _clv() -> tuple[dict, dict]:
-                docs = [d.to_dict() or {} for d in
-                        iter_all("alerts_sent", where=("type", "in", SPORTS_GRADED_TYPES))]
+                docs = [d for t in SPORTS_GRADED_TYPES for d in alerts_of_type(t, full=lambda t=t: snaps_by_id(
+                    iter_all("alerts_sent", where=("type", "==", t)))).values()]
                 sent, shadow = split_by_type(docs)
                 return summarize(sent, now), summarize(shadow, now)
             clv_close, clv_close_shadow = await asyncio.get_event_loop().run_in_executor(None, _clv)

@@ -88,7 +88,11 @@ def _iter_all_shadow_trades() -> list:
     bankroll, win rate) → no se pueden acotar con limit(). Excluye el doc marcador
     _RETROACTIVE_DOC.
     """
-    return [doc.to_dict() for doc in iter_all("shadow_trades") if doc.id != _RETROACTIVE_DOC]
+    # 28-dic: por la copia incremental (shared/report_docs_cache, la misma del informe diario): la copia
+    # + lo marcado con touched_at desde la anterior; ante cualquier fallo, lectura completa como antes.
+    from shared.report_docs_cache import load, snaps_by_id
+    docs = load("shadow_trades", "shadow_trades", full=lambda: snaps_by_id(iter_all("shadow_trades")))
+    return [d for k, d in docs.items() if k != _RETROACTIVE_DOC]
 
 
 def _calc_bankroll_after() -> float:
@@ -432,7 +436,9 @@ def poly_alerted_metrics(resolved_from: datetime = None, resolved_to: datetime =
     markets: set = set()
     try:
         if alerts is None:
-            alerts = [doc.to_dict() or {} for doc in iter_all("alerts_sent", where=("type", "==", "polymarket"))]
+            from shared.report_docs_cache import alerts_of_type, snaps_by_id   # copia incremental (28-dic)
+            alerts = list(alerts_of_type("polymarket", full=lambda: snaps_by_id(
+                iter_all("alerts_sent", where=("type", "==", "polymarket")))).values())
         for a in alerts:
             if a.get("status") not in _POLY_SENT_STATUSES or not a.get("market_id"):
                 continue
