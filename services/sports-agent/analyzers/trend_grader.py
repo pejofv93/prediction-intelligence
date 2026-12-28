@@ -121,6 +121,7 @@ async def grade_series_signals() -> dict:
             match_date = _parse_iso_date(sig.get("match_date"))
             if match_date and (today - match_date).days > _GRADE_MAX_AGE_DAYS:
                 skipped += 1
+                _expire(d.id, "sin_resultado")
             continue
 
         result = _grade_series_doc(sig, snap.to_dict() or {})
@@ -178,13 +179,18 @@ async def grade_rolling_signals() -> dict:
     for d in pending:
         sig = d.to_dict() or {}
         league = sig.get("league", "")
-        if league not in FDCO_LEAGUES:
-            continue
         match_date = _parse_iso_date(sig.get("match_date"))
+        if league not in FDCO_LEAGUES:
+            # Nunca se podrá graduar (sin CSV): fuera de las pendientes cuando pase el plazo.
+            if match_date and (today - match_date).days > _GRADE_MAX_AGE_DAYS:
+                skipped += 1
+                _expire(d.id, "liga_sin_csv")
+            continue
         if not match_date or match_date >= today:
             continue  # sin fecha válida o el partido aún no se ha jugado
         if (today - match_date).days > _GRADE_MAX_AGE_DAYS:
             skipped += 1
+            _expire(d.id, "sin_fila_csv")
             continue
 
         cache_key = (league, _season_year_for_date(match_date))
@@ -238,6 +244,25 @@ async def grade_rolling_signals() -> dict:
 
     logger.info("trend_grader(rolling): %d graduadas, %d abandonadas por antigüedad", graded, skipped)
     return {"graded": graded, "skipped": skipped}
+
+
+GRADED_EXPIRED = "caducada"
+
+
+def _expire(doc_id: str, reason: str) -> None:
+    """Señal que ya no se puede graduar (más de _GRADE_MAX_AGE_DAYS sin resultado): sale de las
+    pendientes (graded == False) para no releerla en cada pasada (28-dic, cuota gratis de Firestore:
+    ~3.100 lecturas al día, casi todas de señales abandonadas). No va a trend_accuracy_log: no cuenta
+    como acierto ni como fallo, igual que antes."""
+    from shared.firestore_client import col
+
+    try:
+        col("trend_signals").document(doc_id).update({
+            "graded": GRADED_EXPIRED, "expired_at": datetime.now(timezone.utc).isoformat(),
+            "expired_reason": reason,
+        })
+    except Exception:
+        logger.error("trend_grader: error marcando caducada %s", doc_id, exc_info=True)
 
 
 def _write_grade(doc_id: str, sig: dict, result: str, source: str, extra: dict | None = None) -> None:
