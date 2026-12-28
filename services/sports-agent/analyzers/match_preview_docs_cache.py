@@ -36,7 +36,10 @@ logger = logging.getLogger(__name__)
 CACHE_COLL = "match_previews_cache"
 VERSION = 1
 STAMP = "loaded_at"                 # campo que pone el cargador en cada escritura
-FULL_EVERY = timedelta(days=7)      # recarga completa de seguridad
+# Recarga completa de seguridad. 28-dic: de 7 a 28 días (cuota gratis de Firestore; cada recarga semanal
+# eran 1.000-4.000 lecturas de golpe, p. ej. 4.090 de hl_match_players el 27-dic). Todas las fuentes tienen
+# un único escritor que pone loaded_at, y el recuento de cada pasada detecta altas y bajas.
+FULL_EVERY = timedelta(days=28)
 CUT_MARGIN = timedelta(minutes=30)  # escrituras en curso mientras se leía
 CHUNK_BYTES = 900_000               # bytes comprimidos por trozo (límite de Firestore: 1 MiB por doc)
 CHANGED_MAX = 5_000                 # más cambios que esto desde la última copia → recarga completa

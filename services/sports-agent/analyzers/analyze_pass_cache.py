@@ -15,7 +15,7 @@ pasada (otros trabajos, tests, scripts) todo lee Firestore como antes.
     escribe esas colecciones. La posición en tabla (_get_table_position) también se recuerda en la pasada.
   - team_corner_stats: por la copia incremental de match_preview_docs_cache (match_previews_cache/
     team_corner_stats): copia + solo lo escrito desde la pasada anterior (fdco_collector, su único
-    escritor, pone loaded_at) + recuento; recarga completa si no cuadra y cada 7-11 días. Si la copia
+    escritor, pone loaded_at) + recuento; recarga completa si no cuadra y cada 28-32 días. Si la copia
     falla, lectura por documento como antes.
 
 Contexto: el PassCache va en una ContextVar; las tareas que crea la pasada (asyncio.gather) lo heredan.

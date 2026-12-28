@@ -11,7 +11,7 @@ type=polymarket (~1.900): antes los leía enteros cada día. Ahora:
   3. Cada día: count() de la colección (1 lectura por cada 1.000 docs) + los trozos + los documentos
      con STAMP >= corte − OVERLAP. Si el número de documentos no cuadra (un borrado, un documento
      escrito sin marca), recarga completa.
-  4. Cada FULL_EVERY días, recarga completa de todas formas, y antes compara con lo que habría dado la
+  4. Cada FULL_EVERY días (28 desde el 28-dic; antes 7), recarga completa de todas formas, y antes compara con lo que habría dado la
      copia: deja en el log cuántos documentos difieren (comprobación de que el resultado es idéntico).
 Cualquier error en la copia → lectura completa, como antes (el informe nunca se queda sin datos).
 Coste de un día normal: unas 5-10 lecturas por colección y 0-3 escrituras.
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 STAMP = "touched_at"
 VERSION = 1
 CACHE_COLL = "report_cache"
-FULL_EVERY = timedelta(days=7)
+FULL_EVERY = timedelta(days=28)      # 28-dic: antes 7 (todas las escrituras de servicio llevan STAMP)
 OVERLAP = timedelta(minutes=15)      # margen por relojes y escrituras en curso al cortar
 CHUNK_BYTES = 900_000
 
