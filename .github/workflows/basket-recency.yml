@@ -1,0 +1,40 @@
+# SOLO LECTURA (manual, sin cron; 28-dic): bp-v1 con más peso a lo reciente frente al actual (scripts/ops/basket_recency.py).
+# Entrada ligas (ACB,EUR por defecto; NBA ~5.600 lecturas). Log: solo agregados. No escribe nada.
+name: basket-recency
+
+on:
+  workflow_dispatch:
+    inputs:
+      ligas:
+        description: "Ligas separadas por comas (ACB, EUR, NBA)"
+        default: "ACB,EUR"
+
+permissions:
+  contents: read
+
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install google-cloud-firestore httpx scipy
+
+      - name: Auth GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Variantes de peso reciente (solo lectura)
+        env:
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          FIRESTORE_COLLECTION_PREFIX: ${{ secrets.FIRESTORE_COLLECTION_PREFIX }}
+          PYTHONIOENCODING: utf-8
+          LIGAS: ${{ inputs.ligas }}
+        run: python scripts/ops/basket_recency.py
