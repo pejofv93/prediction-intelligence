@@ -30,6 +30,7 @@ import httpx
 
 from collectors.fdco_collector import FDCO_LEAGUES
 from shared.config import SPORTS_GRADED_TYPES
+from shared.report_docs_cache import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +195,7 @@ async def run_closing_clv(dry_run: bool = False, now: datetime | None = None) ->
                 if dry_run:
                     continue
                 try:
-                    col("alerts_sent").document(doc_id).update({**out, "close_checked_at": now})
+                    col("alerts_sent").document(doc_id).update({**out, "close_checked_at": now, **stamp()})
                 except Exception:
                     logger.error("closing_clv: error escribiendo un doc", exc_info=True)
     logger.info("closing_clv: %s", summary)

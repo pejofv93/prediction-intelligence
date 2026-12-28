@@ -118,7 +118,10 @@ def test_pasada_escribe_cierre_y_marca_sin_cierre(monkeypatch):
     assert summary["liga_sin_csv"] == 1 and summary["pendientes"] == 3
     assert writes["d0"]["clv_close"] == pytest.approx(cc.closing_from_row(ROW, "H", 2.2)["clv_close"])
     assert writes["d0"]["close_checked_at"] == NOW
-    assert writes["d1"] == {"close_status": "sin_cierre", "close_checked_at": NOW}
+    # touched_at: marca de la copia incremental (shared/report_docs_cache)
+    assert "touched_at" in writes["d0"] and "touched_at" in writes["d1"]
+    assert {k: v for k, v in writes["d1"].items() if k != "touched_at"} == \
+        {"close_status": "sin_cierre", "close_checked_at": NOW}
     assert set(writes) == {"d0", "d1"}
 
 

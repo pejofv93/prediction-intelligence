@@ -17,6 +17,7 @@ from shared.config import (
     SPORTS_MIN_EDGE, SPORTS_FOOTBALL_1X2_SHADOW, is_football_1x2,
     SPORTS_TENNIS_ODDS_ONLY_SHADOW, is_tennis_odds_only,
 )
+from shared.report_docs_cache import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -1023,6 +1024,7 @@ def _record_sports_sent(prediction: dict, shadow: bool = False) -> None:
             ref.update({
                 "resends": int(prev.get("resends") or 0) + 1,
                 "last_sent_at": now, "last_odds": odds, "last_ev": ev,
+                **stamp(),   # copia incremental (shared/report_docs_cache)
             })
             return
         ref.set({
@@ -1045,6 +1047,7 @@ def _record_sports_sent(prediction: dict, shadow: bool = False) -> None:
             "match_date": str(prediction.get("match_date") or ""),
             "sent_at": now, "last_sent_at": now, "last_odds": odds, "last_ev": ev,
             "resends": 0, "result": None, "correct": None,
+            **stamp(),   # copia incremental (shared/report_docs_cache)
         })
     except Exception as exc:
         logger.error("_record_sports_sent(%s): error Firestore — %s", prediction_id, exc)

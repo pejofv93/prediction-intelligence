@@ -16,6 +16,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from shared.config import DEFAULT_WEIGHTS, LEARNING_RATE, SPORTS_GRADED_TYPES, SUPPORTED_FOOTBALL_LEAGUES
 from shared.firestore_client import col, get_client
+from shared.report_docs_cache import stamp
 
 logger = logging.getLogger(__name__)
 
@@ -1946,6 +1947,7 @@ async def grade_sent_alerts(max_age_days: int = 30) -> dict:
                     col("alerts_sent").document(doc_id).update({
                         "result": "push" if res == "push" else ("win" if res else "loss"),
                         "correct": correct, "graded_at": now, "graded_from": "predictions",
+                        **stamp(),   # copia incremental (shared/report_docs_cache)
                     })
                     summary["graduados"] += 1
                     summary["aciertos"] += int(correct is True)
@@ -2008,6 +2010,7 @@ async def grade_sent_alerts(max_age_days: int = 30) -> dict:
             col("alerts_sent").document(doc_id).update({
                 "result": result, "correct": correct, "actual_result": actual,
                 "score": list(score) if score else None, "graded_at": now,
+                **stamp(),   # copia incremental (shared/report_docs_cache)
             })
         except Exception:
             logger.error("grade_sent_alerts: error escribiendo %s", doc_id, exc_info=True)
