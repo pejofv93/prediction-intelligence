@@ -12,6 +12,9 @@ on:
       days:
         description: "Días hacia atrás (máx. 30)"
         default: "8"
+      dia:
+        description: "uso: utc o pacifico (días del Pacífico, como la cuota gratuita)"
+        default: "utc"
       modo:
         description: "uso o desglose"
         default: "uso"
@@ -48,9 +51,11 @@ jobs:
         if: inputs.modo == 'uso'
         env:
           DAYS: ${{ inputs.days }}
+          DIA: ${{ inputs.dia }}
           PYTHONIOENCODING: utf-8
         run: |
           [[ "$DAYS" =~ ^[0-9]{1,2}$ ]] && [ "$DAYS" -le 30 ] || { echo "days inválido"; exit 1; }
+          [[ "$DIA" =~ ^(utc|pacifico)$ ]] || { echo "dia inválido"; exit 1; }
           TOKEN=$(gcloud auth print-access-token) PROJECT=prediction-intelligence python scripts/ops/firestore_usage.py
 
       - name: Desglose de lecturas y tamaño

@@ -6,7 +6,8 @@ Cloud Monitoring: lista las métricas firestore.googleapis.com/* que existan en 
 recuento (DELTA) y tamaño (GAUGE), suma por día UTC entre todas las series. Al log PÚBLICO: nombres de
 métrica, días y números; nada de colecciones ni documentos.
 
-Entorno: TOKEN (gcloud auth print-access-token), PROJECT, DAYS.
+Entorno: TOKEN (gcloud auth print-access-token), PROJECT, DAYS, DIA (utc por defecto, o pacifico: días del
+Pacífico, que es como cuenta la cuota gratuita; la etiqueta es entonces el propio día, el último va en curso).
 """
 import json
 import os
@@ -14,10 +15,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 TOKEN = os.environ["TOKEN"]
 PROJECT = os.environ.get("PROJECT", "prediction-intelligence")
 DAYS = int(os.environ.get("DAYS", "8"))
+PACIFICO = os.environ.get("DIA", "utc") == "pacifico"
+PT = ZoneInfo("America/Los_Angeles")
 API = f"https://monitoring.googleapis.com/v3/projects/{PROJECT}"
 FREE = {"read": 50_000, "write": 20_000, "delete": 20_000}
 GIB = 1024 ** 3
@@ -48,7 +52,11 @@ def descriptors() -> list[dict]:
 
 def per_day(metric: str, kind: str) -> dict[str, float]:
     """{'AAAA-MM-DD': valor}: suma del día (DELTA) o máximo del día (GAUGE), sumando series."""
-    end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    if PACIFICO:   # fin = próxima medianoche del Pacífico (sin cambio de hora en la ventana de días pedida)
+        end = (datetime.now(PT).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+               ).astimezone(timezone.utc)
+    else:
+        end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     start = end - timedelta(days=DAYS)
     params = [("filter", f'metric.type="{metric}"'),
               ("interval.startTime", start.strftime("%Y-%m-%dT%H:%M:%SZ")),
@@ -62,7 +70,11 @@ def per_day(metric: str, kind: str) -> dict[str, float]:
         for p in s.get("points", []):
             v = p["value"]
             x = float(v.get("int64Value", v.get("doubleValue", 0)))
-            day = p["interval"]["endTime"][:10]
+            if PACIFICO:   # etiqueta = día del Pacífico en que empieza el cubo
+                e = datetime.fromisoformat(p["interval"]["endTime"].replace("Z", "+00:00"))
+                day = (e - timedelta(days=1)).astimezone(PT).date().isoformat()
+            else:
+                day = p["interval"]["endTime"][:10]
             out[day] = out.get(day, 0.0) + x
     return out
 
@@ -83,7 +95,7 @@ def main() -> int:
         if not days:
             continue
         name = d["type"].split("firestore.googleapis.com/", 1)[1]
-        print(f"== {name} ({'suma' if d['metricKind'] == 'DELTA' else 'máximo'} por día UTC)")
+        print(f"== {name} ({'suma' if d['metricKind'] == 'DELTA' else 'máximo'} por día {'del Pacífico' if PACIFICO else 'UTC'})")
         ref = next((v for k, v in FREE.items() if k in name and "count" in name), None)
         for day in sorted(days):
             v = days[day]
