@@ -14,6 +14,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from google.cloud.firestore_v1.base_query import FieldFilter
 
@@ -560,6 +561,7 @@ async def enrich_match(match: dict) -> dict:
     # --- 8. Guardar en Firestore ---
     try:
         col("enriched_matches").document(match_id).set(enriched)
+        _index_note(match_id, enriched)
         logger.info(
             "enrich_match(%s) [%s]: quality=%s poisson=%.3f elo=%.3f form=%.1f/%.1f "
             "split_local=%dPJ split_visitante=%dPJ",
@@ -575,6 +577,77 @@ async def enrich_match(match: dict) -> dict:
         )
 
     return enriched
+
+
+# ── Índice de enriquecimiento (30-dic, cuota gratis de Firestore) ─────────────────────────────────────
+# Para decidir si un partido hay que re-enriquecerlo bastan enriched_at, schema_version y data_quality.
+# Antes se leía el documento entero de enriched_matches de cada partido en cada pasada (~380 lecturas);
+# ahora un solo documento (enrich_index/current) con esos tres campos de los partidos de la ventana. Lo
+# escribe run_enrichment al terminar, con lo que leyó y lo que guardó enrich_match (único escritor de
+# enriched_matches). Partido que no está en el índice, o índice ilegible → lectura del documento, como antes.
+INDEX_COLL, INDEX_DOC = "enrich_index", "current"
+_INDEX_NOTES: dict[str, dict] = {}
+
+
+def _index_entry(d: dict) -> Optional[dict]:
+    ea = d.get("enriched_at")
+    if ea is None:
+        return None
+    if hasattr(ea, "isoformat"):
+        if getattr(ea, "tzinfo", None) is None:
+            ea = ea.replace(tzinfo=timezone.utc)
+        ea = ea.isoformat()
+    return {"enriched_at": str(ea), "schema_version": int(d.get("schema_version", 0) or 0),
+            "data_quality": d.get("data_quality")}
+
+
+def _index_note(match_id: str, enriched: dict) -> None:
+    e = _index_entry(enriched)
+    if e is not None:
+        _INDEX_NOTES[str(match_id)] = e
+
+
+def _needs_enrich(d: dict, now: datetime, stale_threshold: datetime, match_id: str = "") -> bool:
+    """True si debe enriquecerse (esquema antiguo, sin fecha, obsoleto o parcial pasado su intervalo).
+    d: el documento de enriched_matches o su entrada del índice (los mismos tres campos)."""
+    # Esquema antiguo → re-enriquecer aunque el doc sea reciente (ver _ENRICH_SCHEMA_VERSION). Los docs
+    # anteriores a esta constante no la tienen, así que el default 0 los marca a todos.
+    if int(d.get("schema_version", 0) or 0) < _ENRICH_SCHEMA_VERSION:
+        logger.info("_check_enriched(%s): schema_version=%s < %d → forzar re-enrich",
+                    match_id, d.get("schema_version"), _ENRICH_SCHEMA_VERSION)
+        return True
+    enriched_at = d.get("enriched_at")
+    if enriched_at is None:
+        return True
+    if isinstance(enriched_at, str):
+        try:
+            enriched_at = datetime.fromisoformat(enriched_at)
+        except ValueError:
+            return True
+    if hasattr(enriched_at, "tzinfo") and enriched_at.tzinfo is None:
+        enriched_at = enriched_at.replace(tzinfo=timezone.utc)
+    # 'partial': reintento en cadencia propia (por si el colector trae los team_stats más tarde), NO en
+    # cada pasada — ver _PARTIAL_RETRY_INTERVAL.
+    if d.get("data_quality") == "partial":
+        return enriched_at <= (now - _PARTIAL_RETRY_INTERVAL)
+    return enriched_at <= stale_threshold
+
+
+def _read_index() -> dict:
+    try:
+        snap = col(INDEX_COLL).document(INDEX_DOC).get()
+        return dict((snap.to_dict() or {}).get("matches") or {}) if snap.exists else {}
+    except Exception:
+        logger.warning("run_enrichment: índice ilegible → lectura por documento", exc_info=True)
+        return {}
+
+
+def _write_index(entries: dict) -> None:
+    try:
+        col(INDEX_COLL).document(INDEX_DOC).set({"matches": entries,
+                                                 "updated_at": datetime.now(timezone.utc).isoformat()})
+    except Exception:
+        logger.warning("run_enrichment: no se pudo guardar el índice", exc_info=True)
 
 
 async def run_enrichment() -> int:
@@ -626,33 +699,27 @@ async def run_enrichment() -> int:
     # --- Verificar estado de enriquecimiento en paralelo ---
     loop = asyncio.get_event_loop()
 
+    index = _read_index()
+    seen: dict[str, dict] = {}            # lo que se sabe de cada partido al acabar (para el índice)
+    index_hits = 0
+
     def _check_enriched(match_id: str) -> bool:
         """True si debe enriquecerse (no existe, obsoleto o calidad parcial)."""
+        nonlocal index_hits
         try:
+            e = index.get(match_id)
+            if e is not None:
+                index_hits += 1
+                seen[match_id] = e
+                return _needs_enrich(e, now, stale_threshold, match_id)
             doc = col("enriched_matches").document(match_id).get()
             if not doc.exists:
                 return True
             d = doc.to_dict() or {}
-            # Esquema antiguo → re-enriquecer aunque el doc sea reciente (ver
-            # _ENRICH_SCHEMA_VERSION). Los docs anteriores a esta constante no la
-            # tienen, así que el default 0 los marca a todos.
-            if int(d.get("schema_version", 0) or 0) < _ENRICH_SCHEMA_VERSION:
-                logger.info(
-                    "_check_enriched(%s): schema_version=%s < %d → forzar re-enrich",
-                    match_id, d.get("schema_version"), _ENRICH_SCHEMA_VERSION,
-                )
-                return True
-            enriched_at = d.get("enriched_at")
-            if enriched_at is None:
-                return True
-            if hasattr(enriched_at, "tzinfo") and enriched_at.tzinfo is None:
-                from datetime import timezone as tz
-                enriched_at = enriched_at.replace(tzinfo=tz.utc)
-            # 'partial': reintento en cadencia propia (por si el colector trae los
-            # team_stats más tarde), NO en cada pasada — ver _PARTIAL_RETRY_INTERVAL.
-            if d.get("data_quality") == "partial":
-                return enriched_at <= (now - _PARTIAL_RETRY_INTERVAL)
-            return enriched_at <= stale_threshold
+            e = _index_entry(d)
+            if e is not None:
+                seen[match_id] = e
+            return _needs_enrich(d, now, stale_threshold, match_id)
         except Exception:
             return True
 
@@ -666,7 +733,8 @@ async def run_enrichment() -> int:
         if should is True and m.to_dict().get("match_id")
     ]
     skipped = len(scheduled_matches) - len(to_enrich)
-    logger.info("run_enrichment: %d a enriquecer, %d ya frescos (omitidos)", len(to_enrich), skipped)
+    logger.info("run_enrichment: %d a enriquecer, %d ya frescos (omitidos) · índice: %d de %d sin leer documento",
+                len(to_enrich), skipped, index_hits, len(scheduled_matches))
 
     # --- Enriquecer en paralelo con semáforo (max 8 concurrentes) ---
     sem = asyncio.Semaphore(8)
@@ -684,6 +752,13 @@ async def run_enrichment() -> int:
 
     results = await asyncio.gather(*[_bounded_enrich(m) for m in to_enrich], return_exceptions=True)
     enriched_count = sum(1 for r in results if r is True)
+
+    # Índice para la próxima pasada: solo los partidos de esta ventana; lo guardado ahora manda.
+    window = {str(m.to_dict().get("match_id", "")) for m in scheduled_matches}
+    entries = {mid: e for mid, e in seen.items() if mid in window}
+    entries.update({mid: e for mid, e in _INDEX_NOTES.items() if mid in window})
+    _INDEX_NOTES.clear()
+    _write_index(entries)
 
     logger.info("run_enrichment: %d partidos enriquecidos", enriched_count)
     return enriched_count
