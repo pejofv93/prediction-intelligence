@@ -55,7 +55,11 @@ HL_CUP_FIXTURES_DAILY = 12
 HL_CUP_FIXTURES_DAILY_PRO = 30
 WINDOW_DAYS = 3
 MIN_SIM = 0.80
-ID_MAP_DAYS = 7
+# 30-dic (OK del usuario, cuota gratis de Firestore): de 7 a 28 días. Cada reconstrucción lee hl_matches
+# desde el 1-jul de la temporada anterior (~5.000 lecturas: 5.032 el 29-dic), y la hacen copas y UEFA
+# (mismo valor). Los equipos de una temporada no cambian a mitad de ella; en copas, un id sin mapa se
+# empareja por nombre como siempre; en UEFA sale en «muestra insuficiente» hasta la reconstrucción.
+ID_MAP_DAYS = 28
 CUP_NAMES = {122477: "Copa del Rey", 39079: "FA Cup", 41632: "League Cup", 117371: "Coppa Italia",
              69715: "DFB-Pokal", 56950: "Coupe de France", 82480: "Taça de Portugal",
              83331: "Taça da Liga", 77374: "KNVB Beker"}
