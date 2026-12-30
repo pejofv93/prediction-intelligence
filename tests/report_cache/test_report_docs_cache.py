@@ -124,3 +124,19 @@ def test_pack_unpack_conserva_tipos():
     d = {"a": {"t": T0, "b": b"\x00\x01", "f": 1.0, "i": 1, "l": [T0, {"x": None}]}}
     assert rc.unpack(rc.pack(d)) == d
     assert isinstance(rc.unpack(rc.pack(d))["a"]["f"], float)
+
+
+def test_documento_que_deja_de_cumplir_el_filtro_sale_sin_recarga():
+    """Señales de tendencias pendientes (graded == False, 30-dic): la graduada sale de la copia y el
+    recuento cuadra, sin recarga completa."""
+    WP = ("graded", "==", False)
+    io = FakeIO({f"s{i}": {"graded": False, "n": i} for i in range(30)})
+    assert len(rc.load("tp", "trend_signals", WP, io=io, now=T0)) == 30
+    io.docs["s3"] = {"graded": True, "n": 3, rc.STAMP: T0 + timedelta(hours=1)}
+    io.docs["s4"] = {"graded": "caducada", "n": 4, rc.STAMP: T0 + timedelta(hours=1)}
+    io.docs["s99"] = {"graded": False, "n": 99, rc.STAMP: T0 + timedelta(hours=2)}
+    io.reads = 0
+    got = rc.load("tp", "trend_signals", WP, io=io, now=T0 + timedelta(days=1))
+    assert got == {k: d for k, d in io.docs.items() if rc._matches(d, WP)}
+    assert "s3" not in got and "s4" not in got and "s99" in got
+    assert io.reads < 10                                       # sin recarga completa

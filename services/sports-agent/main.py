@@ -1922,8 +1922,9 @@ async def _collect_uefa() -> None:
             # Ids pendientes de graduar (trend_signals sin graduar, predictions sin result).
             # Las predictions de mercados alternativos llevan sufijo: CL_SF_x_btts → CL_SF_x.
             pendientes_ids: set[str] = set()
-            for d in col("trend_signals").where(filter=FieldFilter("graded", "==", False)).stream():
-                pendientes_ids.add(str((d.to_dict() or {}).get("match_id", "")))
+            from analyzers.trend_grader import pending_signals   # copia incremental (30-dic)
+            for sig in pending_signals().values():
+                pendientes_ids.add(str(sig.get("match_id", "")))
             for d in col("predictions").where(filter=FieldFilter("result", "==", None)).stream():
                 mid = str((d.to_dict() or {}).get("match_id", ""))
                 pendientes_ids.add(mid)

@@ -32,6 +32,7 @@ import httpx
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from collectors.fdco_collector import _slugify
+from shared.report_docs_cache import stamp
 from shared.config import (
     CLOUD_RUN_TOKEN,
     TELEGRAM_BOT_URL,
@@ -866,6 +867,7 @@ async def _persist_and_send(selected_fixtures: list[dict]) -> int:
                 "model_prob": c.get("model_prob"),
                 "fixture_total_score": fx["total_score"],
                 "sent_at": now.isoformat(), "graded": False, "result": None,
+                **stamp(),   # copia incremental de las pendientes (trend_grader.pending_signals)
             }
             try:
                 col("trend_signals").document(doc_id).set(doc)
@@ -1044,7 +1046,7 @@ def _persist_shadow(shadow: list[dict]) -> int:
                     "label": c["label"], "detail": c["detail"],
                     "sample_size": c.get("sample"), "rate_or_ratio": c["rate"],
                     "model_prob": c.get("model_prob"),
-                    "generated_at": now, "graded": False, "result": None,
+                    "generated_at": now, "graded": False, "result": None, **stamp(),
                 })
             batch.commit()
             written += len(shadow[i:i + 400])

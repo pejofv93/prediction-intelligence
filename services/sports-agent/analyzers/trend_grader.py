@@ -29,6 +29,7 @@ from datetime import date, datetime, timezone
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from analyzers.match_preview_docs_cache import STAMP, stamp_now
+from shared.report_docs_cache import stamp
 from collectors.fdco_collector import FDCO_LEAGUES, _slugify, fetch_league_csv
 
 logger = logging.getLogger(__name__)
@@ -97,17 +98,11 @@ def _grade_series_doc(sig: dict, result: dict) -> str | None:
 async def grade_series_signals() -> dict:
     from shared.firestore_client import col
 
-    pending = list(
-        col("trend_signals")
-        .where(filter=FieldFilter("pattern_type", "in", ["series", "model"]))
-        .where(filter=FieldFilter("graded", "==", False))
-        .stream()
-    )
+    pending = [(k, v) for k, v in pending_signals().items() if v.get("pattern_type") in ("series", "model")]
     graded, skipped = 0, 0
     today = datetime.now(timezone.utc).date()
 
-    for d in pending:
-        sig = d.to_dict() or {}
+    for doc_id, sig in pending:
         match_id = sig.get("match_id", "")
         if not match_id:
             continue
@@ -121,13 +116,13 @@ async def grade_series_signals() -> dict:
             match_date = _parse_iso_date(sig.get("match_date"))
             if match_date and (today - match_date).days > _GRADE_MAX_AGE_DAYS:
                 skipped += 1
-                _expire(d.id, "sin_resultado")
+                _expire(doc_id, "sin_resultado")
             continue
 
         result = _grade_series_doc(sig, snap.to_dict() or {})
         if result is None:
             continue
-        _write_grade(d.id, sig, result, "match_results")
+        _write_grade(doc_id, sig, result, "match_results")
         graded += 1
 
     logger.info("trend_grader(series+model): %d graduadas, %d abandonadas por antigüedad", graded, skipped)
@@ -161,12 +156,7 @@ def _find_fdco_row(rows: list[dict], home_team: str, away_team: str, target: dat
 async def grade_rolling_signals() -> dict:
     from shared.firestore_client import col
 
-    pending = list(
-        col("trend_signals")
-        .where(filter=FieldFilter("pattern_type", "==", "rolling"))
-        .where(filter=FieldFilter("graded", "==", False))
-        .stream()
-    )
+    pending = [(k, v) for k, v in pending_signals().items() if v.get("pattern_type") == "rolling"]
     if not pending:
         return {"graded": 0, "skipped": 0}
 
@@ -176,21 +166,20 @@ async def grade_rolling_signals() -> dict:
     csv_cache: dict[tuple[str, int], list[dict]] = {}
     graded, skipped = 0, 0
 
-    for d in pending:
-        sig = d.to_dict() or {}
+    for doc_id, sig in pending:
         league = sig.get("league", "")
         match_date = _parse_iso_date(sig.get("match_date"))
         if league not in FDCO_LEAGUES:
             # Nunca se podrá graduar (sin CSV): fuera de las pendientes cuando pase el plazo.
             if match_date and (today - match_date).days > _GRADE_MAX_AGE_DAYS:
                 skipped += 1
-                _expire(d.id, "liga_sin_csv")
+                _expire(doc_id, "liga_sin_csv")
             continue
         if not match_date or match_date >= today:
             continue  # sin fecha válida o el partido aún no se ha jugado
         if (today - match_date).days > _GRADE_MAX_AGE_DAYS:
             skipped += 1
-            _expire(d.id, "sin_fila_csv")
+            _expire(doc_id, "sin_fila_csv")
             continue
 
         cache_key = (league, _season_year_for_date(match_date))
@@ -239,7 +228,7 @@ async def grade_rolling_signals() -> dict:
             continue
 
         result = "hit" if actual >= threshold else "miss"
-        _write_grade(d.id, sig, result, "fdco_csv", extra={"actual": actual})
+        _write_grade(doc_id, sig, result, "fdco_csv", extra={"actual": actual})
         graded += 1
 
     logger.info("trend_grader(rolling): %d graduadas, %d abandonadas por antigüedad", graded, skipped)
@@ -247,6 +236,20 @@ async def grade_rolling_signals() -> dict:
 
 
 GRADED_EXPIRED = "caducada"
+
+
+def pending_signals() -> dict[str, dict]:
+    """{id: doc} de trend_signals con graded == False, por la copia incremental (shared/report_docs_cache,
+    copia «trend_pending»; 30-dic, cuota gratis de Firestore: antes ~1.700 documentos leídos enteros en
+    cada lectura, dos o tres veces por pasada de trend-grade, ~3.400 al día). Toda escritura en
+    trend_signals pone touched_at (trend_finder y este módulo); la copia se rehace sola si el recuento no
+    cuadra y cada 28 días. Si la copia falla, lectura completa como antes."""
+    from shared.firestore_client import col
+    from shared.report_docs_cache import load, snaps_by_id
+
+    def full() -> dict:
+        return snaps_by_id(col("trend_signals").where(filter=FieldFilter("graded", "==", False)).stream())
+    return load("trend_pending", "trend_signals", ("graded", "==", False), full=full)
 
 
 def _expire(doc_id: str, reason: str) -> None:
@@ -259,7 +262,7 @@ def _expire(doc_id: str, reason: str) -> None:
     try:
         col("trend_signals").document(doc_id).update({
             "graded": GRADED_EXPIRED, "expired_at": datetime.now(timezone.utc).isoformat(),
-            "expired_reason": reason,
+            "expired_reason": reason, **stamp(),
         })
     except Exception:
         logger.error("trend_grader: error marcando caducada %s", doc_id, exc_info=True)
@@ -271,7 +274,7 @@ def _write_grade(doc_id: str, sig: dict, result: str, source: str, extra: dict |
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
         col("trend_signals").document(doc_id).update({
-            "graded": True, "result": result, "graded_at": now_iso, "grade_source": source,
+            "graded": True, "result": result, "graded_at": now_iso, "grade_source": source, **stamp(),
         })
     except Exception:
         logger.error("trend_grader: error actualizando trend_signals %s", doc_id, exc_info=True)

@@ -372,9 +372,8 @@ async def run_trend_weekly_summary(force: bool = False, log_rows: list[dict] | N
         all_rows = [r for r in rows
                     if not_duplicate(r)]
         log_rows = [r for r in all_rows if counts_in_feed(r)]
-        all_pending = [s for s in (d.to_dict() or {} for d in
-                       col("trend_signals").where(filter=FieldFilter("graded", "==", False)).stream())
-                       if not_duplicate(s)]
+        from analyzers.trend_grader import pending_signals   # copia incremental (30-dic)
+        all_pending = [s for s in pending_signals().values() if not_duplicate(s)]
         pending = [s for s in all_pending if counts_in_feed(s)]
         calibration = {d.id: d.to_dict() or {} for d in col("trend_market_calibration").stream()}
         runs = {d.id: d.to_dict() or {} for d in col("trend_runs").stream()}

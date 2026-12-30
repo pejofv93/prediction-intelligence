@@ -160,7 +160,11 @@ def load(name: str, coll: str, where: Optional[tuple] = None, io=None,
             cut = meta["cut"] - OVERLAP
             for doc_id, d in io.changed_since(coll, cut):
                 if not _matches(d, where):
-                    continue                      # otro tipo de alerts_sent
+                    # otro tipo de alerts_sent, o un documento que ya no cumple el filtro (p. ej. una
+                    # señal de tendencias ya graduada, 30-dic): fuera de la copia
+                    if docs.pop(doc_id, None) is not None:
+                        changed += 1
+                    continue
                 if doc_id not in docs or not _same(docs[doc_id], d):
                     changed += 1
                 docs[doc_id] = d

@@ -50,19 +50,20 @@ def _fake(monkeypatch, pending):
 
 
 def test_series_sin_resultado_caduca_solo_pasado_el_plazo(monkeypatch):
-    up = _fake(monkeypatch, [_Snap("viejo", {"match_id": "m1", "match_date": OLD}),
-                             _Snap("reciente", {"match_id": "m2", "match_date": RECENT})])
+    up = _fake(monkeypatch, [_Snap("viejo", {"pattern_type": "series", "match_id": "m1", "match_date": OLD}),
+                             _Snap("reciente", {"pattern_type": "model", "match_id": "m2", "match_date": RECENT})])
     out = asyncio.run(tg.grade_series_signals())
     assert out == {"graded": 0, "skipped": 1}
     assert set(up) == {("trend_signals", "viejo")}
     assert up[("trend_signals", "viejo")]["graded"] == "caducada"
     assert up[("trend_signals", "viejo")]["expired_reason"] == "sin_resultado"
+    assert "touched_at" in up[("trend_signals", "viejo")]          # la copia incremental la ve
 
 
 def test_rolling_de_liga_sin_csv_caduca_pasado_el_plazo(monkeypatch):
-    up = _fake(monkeypatch, [_Snap("sin_csv_viejo", {"league": "ZZZ", "match_date": OLD}),
-                             _Snap("sin_csv_reciente", {"league": "ZZZ", "match_date": RECENT}),
-                             _Snap("sin_fecha", {"league": "ZZZ"})])
+    up = _fake(monkeypatch, [_Snap("sin_csv_viejo", {"pattern_type": "rolling", "league": "ZZZ", "match_date": OLD}),
+                             _Snap("sin_csv_reciente", {"pattern_type": "rolling", "league": "ZZZ", "match_date": RECENT}),
+                             _Snap("sin_fecha", {"pattern_type": "rolling", "league": "ZZZ"})])
     out = asyncio.run(tg.grade_rolling_signals())
     assert out["skipped"] == 1
     assert set(up) == {("trend_signals", "sin_csv_viejo")}
