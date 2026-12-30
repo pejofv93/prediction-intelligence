@@ -209,6 +209,7 @@ def compute(games: list[dict], league: str) -> dict:
                             for v in m.values() if v["div"] == "ALL"}
                         for k, m in zip(("vs_liga", "vs_equipo"), met_recent)} if met_recent is not None else None),
             "counts": dict(counts), "n_matches": counts.get("evaluados", 0), "eval_from": eval_from,
+            "rows": rows,                       # filas del backtest (para informes; no se guardan)
             "metrics": {k: {v["market"]: {f: v[f] for f in METRIC_FIELDS} for v in m.values() if v["div"] == "ALL"}
                         for k, m in met.items()}}
 

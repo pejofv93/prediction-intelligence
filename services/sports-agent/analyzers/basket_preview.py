@@ -53,6 +53,12 @@ from typing import Iterable, Optional
 MODEL_VERSION = "bp-v1"
 SHRINK_K = 8.0
 W_CUR, W_PREV = 1.0, 0.5
+# Peso de la temporada anterior por estadística, solo en las medias del modelo (ritmo de la liga y del
+# equipo, medias de referencia y desviación sin cambios). 30-dic: APAGADO ({}) hasta enseñar al usuario la
+# tabla de antes y después (scripts/ops/basket_wprev_compare.py con {"EUR": {"pts": 0.25, "fg3m": 0.25}};
+# basket-recency 28-dic: con la anterior a 0,25 en todo, Brier mejor en puntos y triples con el IC95 entero
+# bajo 0).
+W_PREV_STAT: dict[str, dict[str, float]] = {}
 MIN_CUR = 5                  # partidos de la temporada actual de cada equipo para predecir
 MIN_RESID = 60               # residuos de la liga para usar su desviación en vez de la bruta
 BIAS_CORRECTION = True       # sumar el residuo medio de las jornadas anteriores (ver docstring)
@@ -89,6 +95,11 @@ def half_cutoff(games: list[dict], league: str, season: str) -> Optional[str]:
     if len(groups) < 2:
         return None
     return min(g["date"] for g in groups[len(groups) // 2])
+
+
+def prev_factors(league: str) -> dict[str, float]:
+    """{estadística: peso de la temporada anterior / W_PREV} de la liga (W_PREV_STAT); vacío = todas W_PREV."""
+    return {st: w / W_PREV for st, w in W_PREV_STAT.get(league, {}).items()}
 
 
 def market_key(stat: str, scope: str) -> str:
@@ -253,13 +264,17 @@ class History:
         if not sw:
             self._lm[key] = None
             return None
-        ph = sum(w * g["h"]["poss"] for w, g in ws)
-        pa = sum(w * g["a"]["poss"] for w, g in ws)
+        pf = prev_factors(league)
         out = {"pace": sum(w * game_poss(g) for w, g in ws) / sw,
                "ot_rate": sum(w * g["ot"] for w, g in ws) / sw,
-               "rate": {s: (100 * sum(w * g["h"][s] for w, g in ws) / ph,
-                            100 * sum(w * g["a"][s] for w, g in ws) / pa) for s in STATS},
-               "n": sw}
+               "rate": {}, "n": sw, "season": season, "prev_factor": pf}
+        for s in STATS:
+            f = pf.get(s, 1.0)
+            wv = [(w * (f if g["season"] != season else 1.0), g) for w, g in ws]
+            ph = sum(w * g["h"]["poss"] for w, g in wv)
+            pa = sum(w * g["a"]["poss"] for w, g in wv)
+            out["rate"][s] = (100 * sum(w * g["h"][s] for w, g in wv) / ph,
+                              100 * sum(w * g["a"][s] for w, g in wv) / pa)
         if len(self._lm) > 512:
             self._lm.clear()
         self._lm[key] = out
@@ -281,17 +296,22 @@ class History:
         """{'att': {s}, 'def': {s}, 'pace'} relativos a la liga, encogidos hacia 1."""
         sa = {s: 0.0 for s in STATS}
         sd = {s: 0.0 for s in STATS}
+        sws = {s: 0.0 for s in STATS}
         sp = sw = 0.0
+        pf, cur = lm.get("prev_factor") or {}, lm.get("season")
         for w, g, v in tg:
             o = "a" if v == "h" else "h"
             iv, io = (0, 1) if v == "h" else (1, 0)
+            prev = cur is not None and g["season"] != cur
             for s in STATS:
-                sa[s] += w * (100 * g[v][s] / g[v]["poss"]) / lm["rate"][s][iv]
-                sd[s] += w * (100 * g[o][s] / g[o]["poss"]) / lm["rate"][s][io]
+                ws_ = w * (pf.get(s, 1.0) if prev else 1.0)
+                sa[s] += ws_ * (100 * g[v][s] / g[v]["poss"]) / lm["rate"][s][iv]
+                sd[s] += ws_ * (100 * g[o][s] / g[o]["poss"]) / lm["rate"][s][io]
+                sws[s] += ws_
             sp += w * game_poss(g) / lm["pace"]
             sw += w
-        return {"att": {s: (sa[s] + k) / (sw + k) for s in STATS},
-                "def": {s: (sd[s] + k) / (sw + k) for s in STATS},
+        return {"att": {s: (sa[s] + k) / (sws[s] + k) for s in STATS},
+                "def": {s: (sd[s] + k) / (sws[s] + k) for s in STATS},
                 "pace": (sp + k) / (sw + k)}
 
     def league_sd(self, league: str, season: str, before: str, stat: str, scope: str) -> Optional[float]:

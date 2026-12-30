@@ -319,3 +319,19 @@ def test_ficha_lleva_la_media_corregida():
     raw = bp.expected(hist, "EUR", "E2025", day, "T0", "T1")
     assert pts["exp_total"] == pytest.approx(raw["total"]["pts"] + pts["bias_total"], abs=0.01)
     assert pts["exp_home"] == pytest.approx(raw["h"]["pts"] + pts["bias_team"], abs=0.01)
+
+
+def test_peso_anterior_por_estadistica(monkeypatch):
+    """W_PREV_STAT vacío = el modelo de siempre; con puntos a 0,25 solo cambian las medias de puntos."""
+    games = _league(seasons=("E2024", "E2025"))
+    cut = sorted({g["date"] for g in games if g["season"] == "E2025"})[10]
+    e0 = bp.expected(bp.History(games), "EUR", "E2025", cut, "T0", "T1")
+    monkeypatch.setattr(bp, "W_PREV_STAT", {"EUR": {"pts": 0.25}})
+    e1 = bp.expected(bp.History(games), "EUR", "E2025", cut, "T0", "T1")
+    assert e0["poss"] == e1["poss"]
+    assert e0["h"]["pts"] != e1["h"]["pts"]
+    for s in ("reb", "ast", "fg3m"):
+        assert abs(e0["h"][s] - e1["h"][s]) < 1e-12 and abs(e0["a"][s] - e1["a"][s]) < 1e-12
+    monkeypatch.setattr(bp, "W_PREV_STAT", {"EUR": {"pts": bp.W_PREV}})
+    e2 = bp.expected(bp.History(games), "EUR", "E2025", cut, "T0", "T1")
+    assert abs(e0["h"]["pts"] - e2["h"]["pts"]) < 1e-12           # factor 1 = sin cambios
